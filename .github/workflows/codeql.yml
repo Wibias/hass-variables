@@ -1,0 +1,145 @@
+name: CodeQL
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    name: Detect CodeQL scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      javascript: ${{ steps.scope.outputs.javascript }}
+      csharp: ${{ steps.scope.outputs.csharp }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Detect CodeQL scope
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            echo "javascript=true" >> "${GITHUB_OUTPUT}"
+            echo "csharp=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          TRUSTED_SCOPE="${RUNNER_TEMP}/github-delivery-ci-scope-base.mjs"
+          git show "${BASE_SHA}:scripts/ci-scope.mjs" > "${TRUSTED_SCOPE}"
+          if git diff --name-only -z "${BASE_SHA}"...HEAD |
+            node "${TRUSTED_SCOPE}" --mode codeql >> "${GITHUB_OUTPUT}"; then
+            exit 0
+          fi
+          echo "::warning::Base CI scope classifier does not support CodeQL mode; fail-closed to running both analyses."
+          echo "javascript=true" >> "${GITHUB_OUTPUT}"
+          echo "csharp=true" >> "${GITHUB_OUTPUT}"
+
+  analyze:
+    name: CodeQL / Analyze (javascript-typescript)
+    needs: scope
+    if: always() && (needs.scope.result != 'success' || github.event_name != 'pull_request' || needs.scope.outputs.javascript == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    steps:
+      - name: Fail closed when scope detection failed
+        if: needs.scope.result != 'success'
+        run: |
+          echo "::error::Detect CodeQL scope did not complete successfully."
+          exit 1
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: javascript-typescript
+
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: "/language:javascript-typescript"
+
+  analyze-csharp:
+    name: CodeQL / Analyze (csharp)
+    needs: scope
+    if: always()
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    steps:
+      - name: Fail closed when C# scope detection failed
+        if: needs.scope.result != 'success'
+        run: |
+          echo "::error::Detect CodeQL scope did not complete successfully."
+          exit 1
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        if: github.event_name != 'pull_request' || needs.scope.outputs.csharp == 'true'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: csharp
+          build-mode: ${{ github.event_name == 'pull_request' && needs.scope.result == 'success' && needs.scope.outputs.csharp != 'true' && 'none' || 'manual' }}
+
+      - name: Build C# authority host
+        if: github.event_name != 'pull_request' || needs.scope.outputs.csharp == 'true'
+        shell: pwsh
+        run: |
+          $Project = 'authority-host/windows/GitHubDeliveryAuthority/GitHubDeliveryAuthority.csproj'
+          dotnet restore $Project --locked-mode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build $Project --configuration Release --runtime win-x64 --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: "/language:csharp"
