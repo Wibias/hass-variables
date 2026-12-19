@@ -40,6 +40,7 @@ from .const import (
     CONF_YAML_VARIABLE,
     DEFAULT_EXCLUDE_FROM_RECORDER,
     DOMAIN,
+    SELECT_NONE,
 )
 from .helpers import ATTRIBUTE_UPDATE_SCHEMA, prepare_attribute_update
 
@@ -75,7 +76,7 @@ async def async_setup_entry(
     platform.async_register_entity_service(
         SERVICE_UPDATE_VARIABLE,
         {
-            vol.Optional(CONF_VALUE): vol.Any(bool, vol.In(["None", "true", "false"])),
+            vol.Optional(CONF_VALUE): vol.Any(bool, vol.In(["None", SELECT_NONE, "true", "false"])),
             **ATTRIBUTE_UPDATE_SCHEMA,
         },
         "async_update_variable",
@@ -139,7 +140,8 @@ class Variable(BinarySensorEntity, RestoreEntity):
         self._attr_unique_id = unique_id
         self._attr_name = config.get(CONF_NAME, config.get(CONF_VARIABLE_ID, ""))
         self._attr_icon = config.get(CONF_ICON)
-        self._attr_device_class = config.get(CONF_DEVICE_CLASS)
+        device_class = config.get(CONF_DEVICE_CLASS)
+        self._attr_device_class = None if device_class in ("None", SELECT_NONE) else device_class
         self._restore = config.get(CONF_RESTORE)
         self._force_update = bool(config.get(CONF_FORCE_UPDATE))
         self._yaml_variable = config.get(CONF_YAML_VARIABLE)

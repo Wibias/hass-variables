@@ -12,7 +12,7 @@ Home Assistant 2026.6.0 remains the minimum supported version.
 | --- | --- |
 | `true` or `"true"` | `on` |
 | `false` or `"false"` | `off` |
-| `"None"` | `unknown` |
+| `"none"` or `"None"` | `unknown` |
 
 **Check manually pinned trackers once after upgrading.** Older saved states do not distinguish GPS matches from manual zone selections. The first restore keeps configured zones. Otherwise, a match between saved zones and the zones at the saved coordinates resumes GPS tracking. A different selection stays pinned. If a manual selection matched GPS exactly, select the zone again to keep it pinned. If zone boundaries changed and an old GPS result stays pinned, choose **Clear manual zones and use GPS**. Future restores remember how the zones were selected.
 

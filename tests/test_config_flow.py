@@ -27,6 +27,7 @@ from homeassistant.const import (
     MATCH_ALL,
     STATE_NOT_HOME,
     STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
     Platform,
 )
 from homeassistant.core import HomeAssistant
@@ -88,12 +89,15 @@ def test_flow_translations_match_english(language: str) -> None:
 
     for section in ("config", "options", "selector"):
         check_keys(english[section], translated[section])
-    assert translated["selector"]["boolean_options"]["options"].keys() == {"None", "true", "false"}
+    assert translated["selector"]["boolean_options"]["options"].keys() == {"none", "true", "false"}
     selectors = translated["selector"]
+    for section in selectors.values():
+        for key in section["options"]:
+            assert re.fullmatch(r"[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?", key), key
     assert selectors["sensor_device_class"]["options"]["temperature"]
     assert selectors["binary_sensor_device_class"]["options"]["window"]
     for key in ("sensor_device_class", "binary_sensor_device_class", "state_class", "unit"):
-        assert selectors[key]["options"]["None"] != "None"
+        assert selectors[key]["options"]["none"] != "None"
 
 
 def test_action_selectors_and_translated_fields() -> None:
@@ -119,6 +123,9 @@ def test_action_selectors_and_translated_fields() -> None:
     zones = selector.selector(actions["update_device_tracker"]["fields"]["in_zones"]["selector"])
     assert isinstance(zones, selector.EntitySelector)
     assert zones(["zone.home", "zone.work"]) == ["zone.home", "zone.work"]
+    binary = actions["update_binary_sensor"]["fields"]["value"]["selector"]["select"]
+    assert binary["translation_key"] == "boolean_options"
+    assert binary["options"] == ["none", "true", "false"]
 
 
 def _suggestions(result: config_entries.ConfigFlowResult) -> dict[str, Any]:
@@ -735,14 +742,14 @@ async def test_add_sensor_normalizes_enum_name_device_class(hass: HomeAssistant)
     selectors = {getattr(key, "schema", key): value for key, value in data_schema.schema.items()}
 
     state_class_options = selectors[CONF_STATE_CLASS].config["options"]
-    assert state_class_options[0] == {"label": "None", "value": "None"}
+    assert state_class_options[0] == {"label": "None", "value": "none"}
     assert {(option["label"], option["value"]) for option in state_class_options[1:]} == {
         ("MEASUREMENT", "measurement")
     }
     assert {
         option["value"] for option in selectors[CONF_UNIT_OF_MEASUREMENT].config["options"]
     } == {
-        "None",
+        "none",
         "K",
         "°C",
         "°F",
@@ -1262,7 +1269,7 @@ async def test_sensor_options_normalizes_string_device_class(
         if getattr(key, "schema", key) == CONF_STATE_CLASS
     )
     state_class_options = state_class_selector.config["options"]
-    assert state_class_options[0] == {"label": "None", "value": "None"}
+    assert state_class_options[0] == {"label": "None", "value": "none"}
     assert {(option["label"], option["value"]) for option in state_class_options[1:]} == {
         ("MEASUREMENT", "measurement")
     }
@@ -1316,6 +1323,53 @@ async def test_sensor_pages_use_identical_monetary_unit_options(
     )
     assert options_unit_selector.config["options"] == add_unit_selector.config["options"]
     assert {"label": "US Dollar [USD]", "value": "USD"} in add_unit_selector.config["options"]
+
+
+async def test_binary_sensor_legacy_unknown_selection(
+    hass: HomeAssistant,
+    config_entry_factory: ConfigEntryFactory,
+) -> None:
+    """Keep unknown values editable across the selector key change.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the flow.
+        config_entry_factory (ConfigEntryFactory): Factory for the legacy config entry.
+    """
+    entry = config_entry_factory(
+        {
+            CONF_ENTITY_PLATFORM: Platform.BINARY_SENSOR,
+            CONF_VARIABLE_ID: "legacy_unknown",
+            CONF_VALUE: "None",
+            CONF_DEVICE_CLASS: "None",
+            CONF_RESTORE: False,
+            CONF_YAML_VARIABLE: False,
+        }
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "binary_sensor_options"}
+    )
+    schema = result["data_schema"]
+    assert schema is not None
+    defaults = schema({})
+    assert defaults[CONF_DEVICE_CLASS] == defaults[CONF_VALUE] == "none"
+    result = await options.async_configure(result["flow_id"], user_input=defaults)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    state = hass.states.get("binary_sensor.legacy_unknown")
+    assert state is not None and state.state == STATE_UNKNOWN
+    assert CONF_DEVICE_CLASS not in state.attributes
+
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "change_binary_sensor_value"}
+    )
+    assert _suggestions(result)[CONF_VALUE] == "none"
+    result = await options.async_configure(result["flow_id"], user_input={CONF_VALUE: "None"})
+    assert result["reason"] == "value_changed"
 
 
 async def test_binary_sensor_options_update_entry_and_live_entity(

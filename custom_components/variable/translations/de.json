@@ -254,14 +254,14 @@
   "selector": {
     "boolean_options": {
       "options": {
-        "None": "Unbekannt",
+        "none": "Unbekannt",
         "true": "Ein",
         "false": "Aus"
       }
     },
     "sensor_device_class": {
       "options": {
-        "None": "Keine Geräteklasse",
+        "none": "Keine Geräteklasse",
         "absolute_humidity": "Absolute Luftfeuchtigkeit",
         "apparent_power": "Scheinleistung",
         "aqi": "Luftqualitätsindex (AQI)",
@@ -327,7 +327,7 @@
     },
     "binary_sensor_device_class": {
       "options": {
-        "None": "Keine Geräteklasse",
+        "none": "Keine Geräteklasse",
         "battery": "Batterie schwach",
         "battery_charging": "Akku wird geladen",
         "carbon_monoxide": "Kohlenmonoxid",
@@ -361,7 +361,7 @@
     },
     "state_class": {
       "options": {
-        "None": "Keine Zustandsklasse",
+        "none": "Keine Zustandsklasse",
         "measurement": "Messwert",
         "measurement_angle": "Winkelmessung",
         "total": "Gesamtwert",
@@ -370,7 +370,7 @@
     },
     "unit": {
       "options": {
-        "None": "Keine Einheit"
+        "none": "Keine Einheit"
       }
     }
   },

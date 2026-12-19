@@ -254,14 +254,14 @@
   "selector": {
     "boolean_options": {
       "options": {
-        "None": "Neznámy",
+        "none": "Neznámy",
         "true": "Zapnuté",
         "false": "Vypnuté"
       }
     },
     "sensor_device_class": {
       "options": {
-        "None": "Bez triedy zariadenia",
+        "none": "Bez triedy zariadenia",
         "absolute_humidity": "Absolútna vlhkosť",
         "apparent_power": "Zdanlivý výkon",
         "aqi": "Index kvality ovzdušia (AQI)",
@@ -327,7 +327,7 @@
     },
     "binary_sensor_device_class": {
       "options": {
-        "None": "Bez triedy zariadenia",
+        "none": "Bez triedy zariadenia",
         "battery": "Slabá batéria",
         "battery_charging": "Nabíjanie batérie",
         "carbon_monoxide": "Oxid uhoľnatý",
@@ -361,7 +361,7 @@
     },
     "state_class": {
       "options": {
-        "None": "Bez triedy stavu",
+        "none": "Bez triedy stavu",
         "measurement": "Meranie",
         "measurement_angle": "Meranie uhla",
         "total": "Celková hodnota",
@@ -370,7 +370,7 @@
     },
     "unit": {
       "options": {
-        "None": "Bez jednotky"
+        "none": "Bez jednotky"
       }
     }
   }

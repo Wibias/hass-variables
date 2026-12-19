@@ -221,7 +221,8 @@ async def test_binary_sensor_toggle_service(
         pytest.param(False, STATE_OFF, id="yaml-false"),
         pytest.param("true", STATE_ON, id="true"),
         pytest.param("false", STATE_OFF, id="false"),
-        pytest.param("None", STATE_UNKNOWN, id="none"),
+        pytest.param("None", STATE_UNKNOWN, id="legacy-none"),
+        pytest.param("none", STATE_UNKNOWN, id="selector-none"),
     ],
 )
 async def test_update_binary_sensor_service_value_and_attribute_merge(

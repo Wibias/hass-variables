@@ -205,12 +205,12 @@ Used to update the value or attributes of a Sensor Variable
 
 ### `variable.update_binary_sensor`
 
-Set a binary sensor's value or custom attributes. Use `true`, `false` or `"None"` in the action. In templates and state triggers, check the resulting Home Assistant state with `"on"`, `"off"` or `"unknown"`. For example, `{{ is_state('binary_sensor.test_variable', 'on') }}` checks whether the sensor is on.
+Set a binary sensor's value or custom attributes. Use `true`, `false` or `"none"` in the action. Existing actions with `"None"` still work. In templates and state triggers, check the resulting Home Assistant state with `"on"`, `"off"` or `"unknown"`. For example, `{{ is_state('binary_sensor.test_variable', 'on') }}` checks whether the sensor is on.
 
 | Name                 | Key                                     | Required | Default | Description                                                                                         |
 |----------------------|-----------------------------------------|----------|---------|-----------------------------------------------------------------------------------------------------|
 | `Targets`            | `target:`<br />&nbsp;&nbsp;`entity_id:` | `Yes`    |         | The entity_ids of one or more binary sensor variables to update (ex. `binary_sensor.test_variable`) |
-| `New value` | `value` | `No` | | Use `true` or `false` in YAML, or `"None"` for Unknown. The strings `"true"` and `"false"` also work. |
+| `New value` | `value` | `No` | | Use `true` or `false` in YAML, or `"none"` for Unknown. The strings `"true"`, `"false"` and `"None"` also work. |
 | `New Attributes`     | `attributes`                            | `No`     |         | What to update the attributes to                                                                    |
 | `Replace Attributes` | `replace_attributes`                    | `No`     | `False` | Replace or merge current attributes (`False` = merge)                                               |
 | `Attributes to remove` | `remove_attributes` | `No` | | Exact names of custom attributes to remove after the update. |

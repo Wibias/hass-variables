@@ -76,12 +76,28 @@ from .const import (
     DEFAULT_RESTORE,
     DOMAIN,
     PLATFORMS,
+    SELECT_NONE,
     SERVICE_UPDATE_BINARY_SENSOR,
     SERVICE_UPDATE_DEVICE_TRACKER,
     SERVICE_UPDATE_SENSOR,
 )
 from .device import update_device
 from .helpers import async_update_variable_entry, is_valid_attribute_path, value_to_type
+
+
+class _OptionalSelect(selector.SelectSelector):
+    """Expose lowercase translation keys while accepting legacy form submissions."""
+
+    def __call__(self, data: Any) -> Any:
+        """Validate a choice, including the original unset value.
+
+        Args:
+            data (Any): Submitted selector value.
+
+        Returns:
+            Any: The validated selector value.
+        """
+        return super().__call__(SELECT_NONE if data == "None" else data)
 
 
 def _normalize_sensor_device_class(
@@ -226,10 +242,12 @@ def _sensor_details_schema(
             if previous is not None:
                 settings[key] = None
             continue
-        default = defaults.get(key, "None") if previous is not None else vol.UNDEFINED
-        fields[vol.Optional(key, default=default)] = selector.SelectSelector(
+        default = defaults.get(key) if previous is not None else vol.UNDEFINED
+        if default is None or default == "None":
+            default = SELECT_NONE
+        fields[vol.Optional(key, default=default)] = _OptionalSelect(
             selector.SelectSelectorConfig(
-                options=[selector.SelectOptionDict(label="None", value="None"), *options],
+                options=[selector.SelectOptionDict(label="None", value=SELECT_NONE), *options],
                 translation_key=translation,
                 mode=selector.SelectSelectorMode.DROPDOWN,
             )
@@ -302,10 +320,10 @@ COMPONENT_CONFIG_URL = "https://github.com/Wibias/hass-variables"
 # translations/<lang>.json file. See here for further information:
 # https://developers.home-assistant.io/docs/config_entries_config_flow_handler/#translations
 
-SENSOR_CLASS_SELECTOR = selector.SelectSelector(
+SENSOR_CLASS_SELECTOR = _OptionalSelect(
     selector.SelectSelectorConfig(
         options=[
-            "None",
+            SELECT_NONE,
             *(
                 cls.value
                 for cls in sensor.SensorDeviceClass
@@ -318,9 +336,9 @@ SENSOR_CLASS_SELECTOR = selector.SelectSelector(
     )
 )
 
-BINARY_CLASS_SELECTOR = selector.SelectSelector(
+BINARY_CLASS_SELECTOR = _OptionalSelect(
     selector.SelectSelectorConfig(
-        options=["None", *(cls.value for cls in binary_sensor.BinarySensorDeviceClass)],
+        options=[SELECT_NONE, *(cls.value for cls in binary_sensor.BinarySensorDeviceClass)],
         translation_key="binary_sensor_device_class",
         mode=selector.SelectSelectorMode.DROPDOWN,
         sort=True,
@@ -348,9 +366,9 @@ ADD_SENSOR_SCHEMA = vol.Schema(
     }
 )
 
-BINARY_VALUE_SELECTOR = selector.SelectSelector(
+BINARY_VALUE_SELECTOR = _OptionalSelect(
     selector.SelectSelectorConfig(
-        options=["None", "true", "false"],
+        options=[SELECT_NONE, "true", "false"],
         translation_key="boolean_options",
         mode=selector.SelectSelectorMode.LIST,
     )
@@ -405,7 +423,7 @@ ADD_BINARY_SENSOR_SCHEMA = vol.Schema(
         vol.Optional(CONF_ICON, default=DEFAULT_ICON): selector.IconSelector(
             selector.IconSelectorConfig()
         ),
-        vol.Optional(CONF_VALUE, default="None"): BINARY_VALUE_SELECTOR,
+        vol.Optional(CONF_VALUE, default=SELECT_NONE): BINARY_VALUE_SELECTOR,
         vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector(selector.ObjectSelectorConfig()),
         vol.Optional(CONF_DEVICE_CLASS): BINARY_CLASS_SELECTOR,
         vol.Optional(CONF_DEVICE_ID): selector.DeviceSelector(selector.DeviceSelectorConfig()),
@@ -653,7 +671,9 @@ class VariableConfigFlow(ConfigFlow, domain=DOMAIN):
                 user_input.update({CONF_YAML_PRESENT: True})
             info = await validate_sensor_input(self.hass, user_input)
             _LOGGER.debug("[New Binary Sensor] updated user_input: %s", user_input)
-            return self.async_create_entry(title=info.get("title", ""), data=user_input)
+            return self.async_create_entry(
+                title=info.get("title", ""), data=_sensor_data(user_input)
+            )
 
         # Show the form again, including any errors found with the input.
         return self.async_show_form(
@@ -928,7 +948,7 @@ class VariableOptionsFlowHandler(OptionsFlow):
         else:
             schema = vol.Schema({vol.Optional(CONF_VALUE): BINARY_VALUE_SELECTOR})
             suggestions = {
-                CONF_VALUE: {STATE_ON: "true", STATE_OFF: "false"}.get(state.state, "None")
+                CONF_VALUE: {STATE_ON: "true", STATE_OFF: "false"}.get(state.state, SELECT_NONE)
             }
 
         schema = schema.extend({vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector()})
@@ -1076,7 +1096,7 @@ class VariableOptionsFlowHandler(OptionsFlow):
         data = {**self.config_entry.data, **changes}
         if data.pop(CONF_CLEAR_DEVICE_ID, False):
             data.pop(CONF_DEVICE_ID, None)
-        if data.get(CONF_ENTITY_PLATFORM) == Platform.SENSOR:
+        if data.get(CONF_ENTITY_PLATFORM) in (Platform.SENSOR, Platform.BINARY_SENSOR):
             data = _sensor_data(data)
         data[CONF_UPDATED] = True
         try:
@@ -1131,7 +1151,7 @@ class VariableOptionsFlowHandler(OptionsFlow):
             {
                 vol.Optional(
                     CONF_DEVICE_CLASS,
-                    default=self.config_entry.data.get(CONF_DEVICE_CLASS, "None"),
+                    default=str(self.config_entry.data.get(CONF_DEVICE_CLASS)).lower(),
                 ): SENSOR_CLASS_SELECTOR,
             }
         )
@@ -1262,16 +1282,12 @@ class VariableOptionsFlowHandler(OptionsFlow):
             {
                 vol.Optional(
                     CONF_VALUE,
-                    default=(
-                        self.config_entry.data.get(CONF_VALUE)
-                        if self.config_entry.data.get(CONF_VALUE) is not None
-                        else "None"
-                    ),
+                    default=str(self.config_entry.data.get(CONF_VALUE)).lower(),
                 ): BINARY_VALUE_SELECTOR,
                 vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector(),
                 vol.Optional(
                     CONF_DEVICE_CLASS,
-                    default=self.config_entry.data.get(CONF_DEVICE_CLASS, "None"),
+                    default=str(self.config_entry.data.get(CONF_DEVICE_CLASS)).lower(),
                 ): BINARY_CLASS_SELECTOR,
             }
         )
