@@ -5,6 +5,7 @@ import copy
 import logging
 from typing import Any
 
+from homeassistant.components import zone
 from homeassistant.components.device_tracker import TrackerEntity
 from homeassistant.components.device_tracker.const import (
     ATTR_LOCATION_NAME,
@@ -30,18 +31,15 @@ from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.entity import generate_entity_id
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 import homeassistant.helpers.entity_registry as er
-from homeassistant.helpers.restore_state import RestoreEntity
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.helpers.typing import StateType
 from homeassistant.util import slugify
 import voluptuous as vol
-import yaml
 
 from .const import (
-    ATTR_ATTRIBUTES,
     ATTR_DELETE_IN_ZONES,
     ATTR_DELETE_LOCATION_NAME,
     ATTR_IN_ZONES,
-    ATTR_REPLACE_ATTRIBUTES,
     CONF_ATTRIBUTES,
     CONF_EXCLUDE_FROM_RECORDER,
     CONF_FORCE_UPDATE,
@@ -50,10 +48,9 @@ from .const import (
     CONF_VARIABLE_ID,
     CONF_YAML_VARIABLE,
     DEFAULT_EXCLUDE_FROM_RECORDER,
-    DEFAULT_REPLACE_ATTRIBUTES,
     DOMAIN,
 )
-from .helpers import merge_attribute_dict
+from .helpers import ATTRIBUTE_UPDATE_SCHEMA, prepare_attribute_update
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,8 +96,7 @@ async def async_setup_entry(
             vol.Optional(ATTR_DELETE_LOCATION_NAME): cv.boolean,
             vol.Optional(ATTR_GPS_ACCURACY): cv.positive_int,
             vol.Optional(ATTR_BATTERY_LEVEL): vol.All(vol.Coerce(int), vol.Range(min=0, max=100)),
-            vol.Optional(ATTR_ATTRIBUTES): dict,
-            vol.Optional(ATTR_REPLACE_ATTRIBUTES, default=DEFAULT_REPLACE_ATTRIBUTES): cv.boolean,
+            **ATTRIBUTE_UPDATE_SCHEMA,
         },
         "async_update_variable",
     )
@@ -173,10 +169,47 @@ class Variable(RestoreEntity, TrackerEntity):
         self._attr_latitude = config.get(ATTR_LATITUDE)
         self._attr_longitude = config.get(ATTR_LONGITUDE)
         self._attr_battery_level = config.get(ATTR_BATTERY_LEVEL)
-        self._attr_in_zones = config.get(ATTR_IN_ZONES)
+        self._attr_in_zones = config.get(ATTR_IN_ZONES, self._attr_in_zones)
         self._location_name_deprecated_logged = False
         self._location_name = config.get(ATTR_LOCATION_NAME)
         self._attr_gps_accuracy = config.get(ATTR_GPS_ACCURACY)
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        """Remember the explicit zone override separately from public GPS results.
+
+        Returns:
+            RestoredExtraData: Manual zone IDs, or None for automatic GPS matching.
+        """
+        return RestoredExtraData({ATTR_IN_ZONES: self.in_zones})
+
+    def _legacy_zone_override(self, attributes: Mapping[str, Any]) -> list[str] | None:
+        """Infer manual zones only for states saved before explicit zone metadata.
+
+        Args:
+            attributes (Mapping[str, Any]): Previously published tracker attributes.
+
+        Returns:
+            list[str] | None: Explicit selections, or None to resume GPS matching.
+        """
+        if self.in_zones is not None:
+            return self.in_zones
+        zones = attributes.get(ATTR_IN_ZONES)
+        if not isinstance(zones, list) or not all(isinstance(item, str) for item in zones):
+            return None
+
+        latitude = attributes.get(ATTR_LATITUDE)
+        longitude = attributes.get(ATTR_LONGITUDE)
+        if not isinstance(latitude, int | float) or not isinstance(longitude, int | float):
+            return zones or None
+
+        # Use the same four arguments supported by every Core version. A match
+        # can also be a manual pin at the exact same location in a legacy state.
+        accuracy = attributes.get(ATTR_GPS_ACCURACY)
+        _, detected = zone.async_in_zones(
+            self.hass, latitude, longitude, accuracy if isinstance(accuracy, int | float) else 0
+        )
+        return None if set(zones) == set(detected) else zones
 
     async def async_added_to_hass(self) -> None:
         """Restore saved tracker state and attributes when configured."""
@@ -195,6 +228,16 @@ class Variable(RestoreEntity, TrackerEntity):
                     # _attr_name (it may already include the device name prefix).
                     restored_attributes = dict(state.attributes)
                     restored_attributes.pop(ATTR_FRIENDLY_NAME, None)
+                    # Only discard tracking_type when Core provides it as a capability.
+                    for key in self.capability_attributes or ():
+                        restored_attributes.pop(key, None)
+                    extra = await self.async_get_last_extra_data()
+                    if extra is not None and ATTR_IN_ZONES in (saved := extra.as_dict()):
+                        restored_attributes[ATTR_IN_ZONES] = saved[ATTR_IN_ZONES]
+                    else:
+                        restored_attributes[ATTR_IN_ZONES] = self._legacy_zone_override(
+                            restored_attributes
+                        )
                     self._attr_extra_state_attributes = self._update_attr_settings(
                         restored_attributes,
                         just_pop=self._config.get(CONF_UPDATED, False),
@@ -205,10 +248,12 @@ class Variable(RestoreEntity, TrackerEntity):
                         self._attr_extra_state_attributes,
                     )
             # If there were no attributes restored from state, apply attributes from config
+            # A populated state with no custom keys can be an intentional clear.
             if (
-                not getattr(self, "_attr_extra_state_attributes", None)
-                or self._attr_extra_state_attributes == {}
-            ) and self._config.get(CONF_ATTRIBUTES):
+                (not state or not state.attributes or self._config.get(CONF_UPDATED, False))
+                and not self._attr_extra_state_attributes
+                and self._config.get(CONF_ATTRIBUTES)
+            ):
                 self._attr_extra_state_attributes = self._update_attr_settings(
                     self._config.get(CONF_ATTRIBUTES)
                 )
@@ -225,7 +270,7 @@ class Variable(RestoreEntity, TrackerEntity):
                     self._attr_name,
                     err,
                 )
-        if self._config.get(CONF_UPDATED, True):
+        if self._config.get(CONF_UPDATED, False):
             self._config.update({CONF_UPDATED: False})
             self._hass.config_entries.async_update_entry(
                 self._config_entry,
@@ -262,7 +307,7 @@ class Variable(RestoreEntity, TrackerEntity):
                         else:
                             value = attributes.pop(attrib, None)
                             setattr(self, setting, value)
-                return copy.deepcopy(attributes)
+                return attributes
             _LOGGER.error(
                 "(%s) AttributeError: Attributes must be a dictionary: %s",
                 self._attr_name,
@@ -297,68 +342,15 @@ class Variable(RestoreEntity, TrackerEntity):
         """
         _LOGGER.debug("(%s) [async_update_variable] kwargs: %s", self._attr_name, kwargs)
 
-        updated_attributes = None
-
-        replace_attributes = kwargs.get(ATTR_REPLACE_ATTRIBUTES, False)
-        _LOGGER.debug(
-            "(%s) [async_update_variable] Replace Attributes: %s",
-            self._attr_name,
-            replace_attributes,
+        updated_attributes, settings = prepare_attribute_update(
+            self._attr_extra_state_attributes, kwargs, VARIABLE_ATTR_SETTINGS, self.entity_id
         )
-
-        if (
-            not replace_attributes
-            and hasattr(self, "_attr_extra_state_attributes")
-            and self._attr_extra_state_attributes is not None
-        ):
-            updated_attributes = copy.deepcopy(self._attr_extra_state_attributes)
-
-        attributes = kwargs.get(ATTR_ATTRIBUTES)
-        if attributes is not None:
-            if isinstance(attributes, str):
-                try:
-                    attributes = yaml.safe_load(attributes)
-                except yaml.YAMLError as err:
-                    _LOGGER.error(
-                        "(%s) Failed to parse attributes string: %s", self._attr_name, err
-                    )
-                    attributes = None
-            if isinstance(attributes, MutableMapping):
-                if ATTR_LOCATION_NAME in attributes:
-                    self._warn_location_name_deprecated()
-                _LOGGER.debug(
-                    "(%s) [async_update_variable] New Attributes: %s",
-                    self._attr_name,
-                    attributes,
-                )
-                extra_attributes = self._update_attr_settings(attributes)
-                if extra_attributes is not None:
-                    try:
-                        updated_attributes = merge_attribute_dict(
-                            updated_attributes, extra_attributes
-                        )
-                    except ValueError as err:
-                        _LOGGER.error(
-                            "(%s) AttributeError: %s",
-                            self._attr_name,
-                            err,
-                        )
-            else:
-                _LOGGER.error(
-                    "(%s) AttributeError: Attributes must be a dictionary: %s",
-                    self._attr_name,
-                    attributes,
-                )
-
+        if settings:
+            if ATTR_LOCATION_NAME in settings:
+                self._warn_location_name_deprecated()
+            self._update_attr_settings(settings)
         if updated_attributes is not None:
-            self._attr_extra_state_attributes = copy.deepcopy(updated_attributes)
-            _LOGGER.debug(
-                "(%s) [async_update_variable] Final Attributes: %s",
-                self._attr_name,
-                updated_attributes,
-            )
-        else:
-            self._attr_extra_state_attributes = {}
+            self._attr_extra_state_attributes = updated_attributes
 
         if ATTR_LATITUDE in kwargs:
             self._attr_latitude = kwargs.get(ATTR_LATITUDE)

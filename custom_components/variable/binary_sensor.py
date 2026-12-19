@@ -20,23 +20,15 @@ from homeassistant.const import (
     Platform,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import (
-    config_validation as cv,
-    device_registry as dr,
-    entity_platform,
-    selector,
-)
+from homeassistant.helpers import device_registry as dr, entity_platform
 from homeassistant.helpers.entity import generate_entity_id
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 import homeassistant.helpers.entity_registry as er
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import slugify
 import voluptuous as vol
-import yaml
 
 from .const import (
-    ATTR_ATTRIBUTES,
-    ATTR_REPLACE_ATTRIBUTES,
     ATTR_VALUE,
     CONF_ATTRIBUTES,
     CONF_EXCLUDE_FROM_RECORDER,
@@ -47,10 +39,9 @@ from .const import (
     CONF_VARIABLE_ID,
     CONF_YAML_VARIABLE,
     DEFAULT_EXCLUDE_FROM_RECORDER,
-    DEFAULT_REPLACE_ATTRIBUTES,
     DOMAIN,
 )
-from .helpers import merge_attribute_dict
+from .helpers import ATTRIBUTE_UPDATE_SCHEMA, prepare_attribute_update
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,27 +75,15 @@ async def async_setup_entry(
     platform.async_register_entity_service(
         SERVICE_UPDATE_VARIABLE,
         {
-            vol.Optional(CONF_VALUE): selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=["None", "true", "false"],
-                    translation_key="boolean_options",
-                    multiple=False,
-                    custom_value=False,
-                    mode=selector.SelectSelectorMode.LIST,
-                )
-            ),
-            vol.Optional(ATTR_ATTRIBUTES): dict,
-            vol.Optional(ATTR_REPLACE_ATTRIBUTES, default=DEFAULT_REPLACE_ATTRIBUTES): cv.boolean,
+            vol.Optional(CONF_VALUE): vol.Any(bool, vol.In(["None", "true", "false"])),
+            **ATTRIBUTE_UPDATE_SCHEMA,
         },
         "async_update_variable",
     )
 
     platform.async_register_entity_service(
         SERVICE_TOGGLE_VARIABLE,
-        {
-            vol.Optional(ATTR_ATTRIBUTES): dict,
-            vol.Optional(ATTR_REPLACE_ATTRIBUTES, default=DEFAULT_REPLACE_ATTRIBUTES): cv.boolean,
-        },
+        ATTRIBUTE_UPDATE_SCHEMA,
         "async_toggle_variable",
     )
 
@@ -242,10 +221,12 @@ class Variable(BinarySensorEntity, RestoreEntity):
                 getattr(self, "_attr_extra_state_attributes", {}),
             )
             # If there were no attributes restored from state, apply attributes from config
+            # A populated state with no custom keys can be an intentional clear.
             if (
-                not getattr(self, "_attr_extra_state_attributes", None)
-                or self._attr_extra_state_attributes == {}
-            ) and self._config.get(CONF_ATTRIBUTES):
+                (not state or not state.attributes or self._config.get(CONF_UPDATED, False))
+                and not self._attr_extra_state_attributes
+                and self._config.get(CONF_ATTRIBUTES)
+            ):
                 self._attr_extra_state_attributes = (
                     self._update_attr_settings(self._config.get(CONF_ATTRIBUTES)) or {}
                 )
@@ -284,7 +265,7 @@ class Variable(BinarySensorEntity, RestoreEntity):
                     self._attr_name,
                     err,
                 )
-        if self._config.get(CONF_UPDATED, True):
+        if self._config.get(CONF_UPDATED, False):
             self._config.update({CONF_UPDATED: False})
             self._hass.config_entries.async_update_entry(
                 self._config_entry,
@@ -336,7 +317,7 @@ class Variable(BinarySensorEntity, RestoreEntity):
                 type(new_attributes),
             )
             if isinstance(new_attributes, MutableMapping):
-                attributes = dict(copy.deepcopy(new_attributes))
+                attributes = copy.deepcopy(dict(new_attributes))
                 _LOGGER.debug(
                     "(%s) [update_attr_settings] copied attributes: %s",
                     self._attr_name,
@@ -353,7 +334,7 @@ class Variable(BinarySensorEntity, RestoreEntity):
                     self._attr_name,
                     attributes,
                 )
-                return copy.deepcopy(attributes)
+                return attributes
             _LOGGER.error(
                 "(%s) AttributeError: Attributes must be a dictionary: %s",
                 self._attr_name,
@@ -370,66 +351,13 @@ class Variable(BinarySensorEntity, RestoreEntity):
         """
         _LOGGER.debug("(%s) [async_update_variable] kwargs: %s", self._attr_name, kwargs)
 
-        updated_attributes = None
-
-        replace_attributes = kwargs.get(ATTR_REPLACE_ATTRIBUTES, False)
-        _LOGGER.debug(
-            "(%s) [async_update_variable] Replace Attributes: %s",
-            self._attr_name,
-            replace_attributes,
+        updated_attributes, settings = prepare_attribute_update(
+            self._attr_extra_state_attributes, kwargs, VARIABLE_ATTR_SETTINGS, self.entity_id
         )
-
-        if (
-            not replace_attributes
-            and hasattr(self, "_attr_extra_state_attributes")
-            and self._attr_extra_state_attributes is not None
-        ):
-            updated_attributes = copy.deepcopy(self._attr_extra_state_attributes)
-
-        attributes = kwargs.get(ATTR_ATTRIBUTES)
-        if attributes is not None:
-            if isinstance(attributes, str):
-                try:
-                    attributes = yaml.safe_load(attributes)
-                except yaml.YAMLError as err:
-                    _LOGGER.error(
-                        "(%s) Failed to parse attributes string: %s", self._attr_name, err
-                    )
-                    attributes = None
-            if isinstance(attributes, MutableMapping):
-                _LOGGER.debug(
-                    "(%s) [async_update_variable] New Attributes: %s",
-                    self._attr_name,
-                    attributes,
-                )
-                extra_attributes = self._update_attr_settings(attributes)
-                if extra_attributes is not None:
-                    try:
-                        updated_attributes = merge_attribute_dict(
-                            updated_attributes, extra_attributes
-                        )
-                    except ValueError as err:
-                        _LOGGER.error(
-                            "(%s) AttributeError: %s",
-                            self._attr_name,
-                            err,
-                        )
-            else:
-                _LOGGER.error(
-                    "(%s) AttributeError: Attributes must be a dictionary: %s",
-                    self._attr_name,
-                    attributes,
-                )
-
+        if settings:
+            self._update_attr_settings(settings)
         if updated_attributes is not None:
-            self._attr_extra_state_attributes = copy.deepcopy(updated_attributes)
-            _LOGGER.debug(
-                "(%s) [async_update_variable] Final Attributes: %s",
-                self._attr_name,
-                updated_attributes,
-            )
-        else:
-            self._attr_extra_state_attributes = {}
+            self._attr_extra_state_attributes = updated_attributes
 
         if ATTR_VALUE in kwargs:
             val = kwargs.get(ATTR_VALUE)
@@ -460,76 +388,9 @@ class Variable(BinarySensorEntity, RestoreEntity):
         """
         _LOGGER.debug("(%s) [async_toggle_variable] kwargs: %s", self._attr_name, kwargs)
 
-        updated_attributes = None
-
-        replace_attributes = kwargs.get(ATTR_REPLACE_ATTRIBUTES, False)
-        _LOGGER.debug(
-            "(%s) [async_toggle_variable] Replace Attributes: %s",
-            self._attr_name,
-            replace_attributes,
-        )
-
-        if (
-            not replace_attributes
-            and hasattr(self, "_attr_extra_state_attributes")
-            and self._attr_extra_state_attributes is not None
-        ):
-            updated_attributes = copy.deepcopy(self._attr_extra_state_attributes)
-
-        attributes = kwargs.get(ATTR_ATTRIBUTES)
-        if attributes is not None:
-            if isinstance(attributes, str):
-                try:
-                    attributes = yaml.safe_load(attributes)
-                except yaml.YAMLError as err:
-                    _LOGGER.error(
-                        "(%s) Failed to parse attributes string: %s", self._attr_name, err
-                    )
-                    attributes = None
-            if isinstance(attributes, MutableMapping):
-                _LOGGER.debug(
-                    "(%s) [async_toggle_variable] New Attributes: %s",
-                    self._attr_name,
-                    attributes,
-                )
-                extra_attributes = self._update_attr_settings(attributes)
-                if extra_attributes is not None:
-                    try:
-                        updated_attributes = merge_attribute_dict(
-                            updated_attributes, extra_attributes
-                        )
-                    except ValueError as err:
-                        _LOGGER.error(
-                            "(%s) AttributeError: %s",
-                            self._attr_name,
-                            err,
-                        )
-            else:
-                _LOGGER.error(
-                    "(%s) AttributeError: Attributes must be a dictionary: %s",
-                    self._attr_name,
-                    attributes,
-                )
-
-        if updated_attributes is not None:
-            self._attr_extra_state_attributes = copy.deepcopy(updated_attributes)
-            _LOGGER.debug(
-                "(%s) [async_toggle_variable] Final Attributes: %s",
-                self._attr_name,
-                updated_attributes,
-            )
-        else:
-            self._attr_extra_state_attributes = {}
-
         if self._attr_is_on is not None:
-            self._attr_is_on = not self._attr_is_on
-        _LOGGER.debug(
-            "(%s) [async_toggle_variable] New Value: %s",
-            self._attr_name,
-            self._attr_is_on,
-        )
-
-        self.async_write_ha_state()
+            kwargs[ATTR_VALUE] = not self._attr_is_on
+        await self.async_update_variable(**kwargs)
 
 
 class VariableNoRecorder(Variable):

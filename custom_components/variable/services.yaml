@@ -8,24 +8,29 @@ update_sensor:
   fields:
     value:
       name: New Value
-      description: "New value to set. One matching pair of wrapping quotes is stripped so quoted templates still store a numeric state. If a device class and native unit of measurement is set: 1. This will update the value in the native unit of measurement not necessarily the displayed unit of measurement if they are different. 2. It will give an error if the value is not a supported type for the device class (ex. setting a string for a temperature device class) (optional)"
+      description: Enter a value in the sensor’s native unit. It must match the device class.
       example: 9
       selector:
         text:
     attributes:
-      name: New Attributes
-      description: Attributes to set or update [dictionary] (optional)
+      name: Attributes
+      description: Set custom attributes as key-value pairs. Existing keys are kept by default.
       example: "{'key': 'value'}"
       selector:
         object:
     replace_attributes:
-      name: Replace Attributes
-      description: Replace or merge current attributes [boolean] (optional) (default false = merge)
-      required: false
+      name: Replace attributes
+      description: Discard existing custom attributes before applying the new ones. Leave Attributes empty to clear them all.
       default: false
-      example: "false"
       selector:
         boolean:
+    remove_attributes:
+      name: Attributes to remove
+      description: Remove these top-level keys after applying updates. Enter one exact name per item.
+      example: "['temporary', 'last_error']"
+      selector:
+        text:
+          multiple: true
 
 update_binary_sensor:
   name: Update Binary Sensor Variable
@@ -37,7 +42,7 @@ update_binary_sensor:
   fields:
     value:
       name: New Value
-      description: New value to set [boolean] (optional)
+      description: Set the binary state or choose Unknown to clear it.
       required: false
       example: "false"
       selector:
@@ -49,19 +54,24 @@ update_binary_sensor:
             - "true"
             - "false"
     attributes:
-      name: New Attributes
-      description: Attributes to set or update [dictionary] (optional)
+      name: Attributes
+      description: Set custom attributes as key-value pairs. Existing keys are kept by default.
       example: "{'key': 'value'}"
       selector:
         object:
     replace_attributes:
-      name: Replace Attributes
-      description: Replace or merge current attributes [boolean] (optional) (default false = merge)
-      required: false
+      name: Replace attributes
+      description: Discard existing custom attributes before applying the new ones. Leave Attributes empty to clear them all.
       default: false
-      example: "false"
       selector:
         boolean:
+    remove_attributes:
+      name: Attributes to remove
+      description: Remove these top-level keys after applying updates. Enter one exact name per item.
+      example: "['temporary', 'last_error']"
+      selector:
+        text:
+          multiple: true
 
 update_device_tracker:
   name: Update Device Tracker (GPS) Variable
@@ -94,14 +104,16 @@ update_device_tracker:
           unit_of_measurement: "°"
           mode: box
     in_zones:
-      name: In Zones
-      description: "List of zone entity IDs the device is currently in (e.g. zone.home). Replaces location_name for zone-based tracking. If both in_zones and coordinates are set, in_zones takes priority."
+      name: Zones
+      description: Select the zones the tracker is in. These take priority over GPS coordinates.
       example: "['zone.home']"
       selector:
-        object:
+        entity:
+          domain: zone
+          multiple: true
     delete_in_zones:
-      name: Delete In Zones
-      description: Clear the in_zones list so state falls back to latitude/longitude or not_home
+      name: Clear zones
+      description: Use the GPS coordinates again or show the tracker as away if no position is available.
       selector:
         constant:
           label: Will Delete
@@ -142,19 +154,24 @@ update_device_tracker:
           unit_of_measurement: "%"
           mode: box
     attributes:
-      name: New Attributes
-      description: Attributes to set or update [dictionary] (optional)
+      name: Attributes
+      description: Set custom attributes as key-value pairs. Existing keys are kept by default.
       example: "{'key': 'value'}"
       selector:
         object:
     replace_attributes:
-      name: Replace Attributes
-      description: Replace or merge current attributes [boolean] (optional) (default false = merge)
-      required: false
+      name: Replace attributes
+      description: Discard existing custom attributes before applying the new ones. Leave Attributes empty to clear them all.
       default: false
-      example: "false"
       selector:
         boolean:
+    remove_attributes:
+      name: Attributes to remove
+      description: Remove these top-level keys after applying updates. Enter one exact name per item.
+      example: "['temporary', 'last_error']"
+      selector:
+        text:
+          multiple: true
 
 increment_sensor:
   name: Increment Sensor Variable
@@ -205,19 +222,24 @@ toggle_binary_sensor:
       domain: binary_sensor
   fields:
     attributes:
-      name: New Attributes
-      description: Attributes to set or update [dictionary] (optional)
+      name: Attributes
+      description: Set custom attributes as key-value pairs. Existing keys are kept by default.
       example: "{'key': 'value'}"
       selector:
         object:
     replace_attributes:
-      name: Replace Attributes
-      description: Replace or merge current attributes [boolean] (optional) (default false = merge)
-      required: false
+      name: Replace attributes
+      description: Discard existing custom attributes before applying the new ones. Leave Attributes empty to clear them all.
       default: false
-      example: "false"
       selector:
         boolean:
+    remove_attributes:
+      name: Attributes to remove
+      description: Remove these top-level keys after applying updates. Enter one exact name per item.
+      example: "['temporary', 'last_error']"
+      selector:
+        text:
+          multiple: true
 
 set_variable:
   # Description of the service

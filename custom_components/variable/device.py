@@ -4,7 +4,7 @@ import logging
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_NAME
+from homeassistant.const import CONF_DEVICE_ID, CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
@@ -71,33 +71,20 @@ async def create_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
     device_entities = er.async_entries_for_device(
         registry=entity_registry, device_id=device.id, include_disabled_entities=True
     )
-    domain_entries = hass.config_entries.async_loaded_entries(DOMAIN)
-    domain_entities: list = []
-    for domain_entry in domain_entries:
-        if not domain_entry.data.get(CONF_YAML_VARIABLE, False):
-            domain_entities.extend(
-                er.async_entries_for_config_entry(
-                    registry=entity_registry, config_entry_id=domain_entry.entry_id
-                )
-            )
-    domain_reload_entities = [entity for entity in domain_entities if entity.device_id == device.id]
-    reload_entities = device_entities + domain_reload_entities
-    if len(reload_entities) > 0:
-        _LOGGER.debug(
-            "(%s) [create_device] Reloading %s entities", device.name, len(reload_entities)
-        )
-    else:
-        _LOGGER.debug("(%s) [create_device] Reloading all Variable entities", device.name)
-        reload_entities = domain_entities
-
-    scheduled_entry_ids: set[str] = set()
-    for entity in reload_entities:
-        if entity.platform != DOMAIN:
+    linked_entry_ids = {
+        entity.config_entry_id
+        for entity in device_entities
+        if entity.platform == DOMAIN and entity.config_entry_id
+    }
+    # An entity loaded before its configured device can still lack a registry link.
+    for variable in hass.config_entries.async_loaded_entries(DOMAIN):
+        if variable.data.get(CONF_YAML_VARIABLE):
             continue
-        _LOGGER.debug("(%s) [create_device] Reloading entity_id: %s", device.name, entity.entity_id)
-        if entity.config_entry_id and entity.config_entry_id not in scheduled_entry_ids:
-            scheduled_entry_ids.add(entity.config_entry_id)
-            hass.config_entries.async_schedule_reload(entity.config_entry_id)
+        if variable.entry_id in linked_entry_ids or variable.data.get(CONF_DEVICE_ID) == device.id:
+            _LOGGER.debug(
+                "(%s) [create_device] Reloading entry: %s", device.name, variable.entry_id
+            )
+            hass.config_entries.async_schedule_reload(variable.entry_id)
 
 
 async def update_device(

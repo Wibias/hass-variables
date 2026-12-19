@@ -26,12 +26,9 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 import homeassistant.helpers.entity_registry as er
 from homeassistant.util import slugify
 import voluptuous as vol
-import yaml
 
 from .const import (
-    ATTR_ATTRIBUTES,
     ATTR_NATIVE_UNIT_OF_MEASUREMENT,
-    ATTR_REPLACE_ATTRIBUTES,
     ATTR_SUGGESTED_UNIT_OF_MEASUREMENT,
     ATTR_VALUE,
     ATTR_VALUE_DELTA,
@@ -45,12 +42,11 @@ from .const import (
     CONF_VARIABLE_ID,
     CONF_YAML_VARIABLE,
     DEFAULT_EXCLUDE_FROM_RECORDER,
-    DEFAULT_REPLACE_ATTRIBUTES,
     DOMAIN,
     SERVICE_DECREMENT_SENSOR,
     SERVICE_INCREMENT_SENSOR,
 )
-from .helpers import merge_attribute_dict, value_to_type
+from .helpers import ATTRIBUTE_UPDATE_SCHEMA, prepare_attribute_update, to_num, value_to_type
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -123,8 +119,7 @@ async def async_setup_entry(
         SERVICE_UPDATE_VARIABLE,
         {
             vol.Optional(ATTR_VALUE): cv.match_all,
-            vol.Optional(ATTR_ATTRIBUTES): dict,
-            vol.Optional(ATTR_REPLACE_ATTRIBUTES, default=DEFAULT_REPLACE_ATTRIBUTES): cv.boolean,
+            **ATTRIBUTE_UPDATE_SCHEMA,
         },
         "async_update_variable",
     )
@@ -317,10 +312,12 @@ class Variable(RestoreSensor):
                 getattr(self, "_attr_extra_state_attributes", {}),
             )
             # If there were no attributes restored from state, apply attributes from config
+            # A populated state with no custom keys can be an intentional clear.
             if (
-                not getattr(self, "_attr_extra_state_attributes", None)
-                or self._attr_extra_state_attributes == {}
-            ) and self._config.get(CONF_ATTRIBUTES):
+                (not state or not state.attributes or self._config.get(CONF_UPDATED, False))
+                and not self._attr_extra_state_attributes
+                and self._config.get(CONF_ATTRIBUTES)
+            ):
                 # Last sensor extra data already restored native unit. Re-applying
                 # configured special attributes would overwrite that restored unit.
                 self._attr_extra_state_attributes = self._update_attr_settings(
@@ -341,7 +338,7 @@ class Variable(RestoreSensor):
                         err,
                     )
         self._apply_missing_native_unit_from_config()
-        if self._config.get(CONF_UPDATED, True):
+        if self._config.get(CONF_UPDATED, False):
             self._config.update({CONF_UPDATED: False})
             self._hass.config_entries.async_update_entry(
                 self._config_entry,
@@ -428,7 +425,7 @@ class Variable(RestoreSensor):
                             if setting in _UNIT_SETTINGS:
                                 value = _normalize_sensor_unit(value)
                             setattr(self, setting, value)
-                return copy.deepcopy(attributes)
+                return attributes
             _LOGGER.error(
                 "(%s) AttributeError: Attributes must be a dictionary: %s",
                 self._attr_name,
@@ -448,57 +445,6 @@ class Variable(RestoreSensor):
         """
         _LOGGER.debug("(%s) [async_update_variable] kwargs: %s", self._attr_name, kwargs)
 
-        updated_attributes = None
-
-        replace_attributes = kwargs.get(ATTR_REPLACE_ATTRIBUTES, False)
-        _LOGGER.debug(
-            "(%s) [async_update_variable] Replace Attributes: %s",
-            self._attr_name,
-            replace_attributes,
-        )
-
-        if (
-            not replace_attributes
-            and hasattr(self, "_attr_extra_state_attributes")
-            and self._attr_extra_state_attributes is not None
-        ):
-            updated_attributes = copy.deepcopy(self._attr_extra_state_attributes)
-
-        attributes = kwargs.get(ATTR_ATTRIBUTES)
-        if attributes is not None:
-            if isinstance(attributes, str):
-                try:
-                    attributes = yaml.safe_load(attributes)
-                except yaml.YAMLError as err:
-                    _LOGGER.error(
-                        "(%s) Failed to parse attributes string: %s", self._attr_name, err
-                    )
-                    attributes = None
-            if isinstance(attributes, MutableMapping):
-                _LOGGER.debug(
-                    "(%s) [async_update_variable] New Attributes: %s",
-                    self._attr_name,
-                    attributes,
-                )
-                extra_attributes = self._update_attr_settings(attributes)
-                if extra_attributes is not None:
-                    try:
-                        updated_attributes = merge_attribute_dict(
-                            updated_attributes, extra_attributes
-                        )
-                    except ValueError as err:
-                        _LOGGER.error(
-                            "(%s) AttributeError: %s",
-                            self._attr_name,
-                            err,
-                        )
-            else:
-                _LOGGER.error(
-                    "(%s) AttributeError: Attributes must be a dictionary: %s",
-                    self._attr_name,
-                    attributes,
-                )
-
         if ATTR_VALUE in kwargs:
             try:
                 newval = value_to_type(kwargs.get(ATTR_VALUE), self._value_type)
@@ -513,15 +459,13 @@ class Variable(RestoreSensor):
                 _LOGGER.debug("(%s) [async_update_variable] New Value: %s", self._attr_name, newval)
                 self._attr_native_value = newval
 
+        updated_attributes, settings = prepare_attribute_update(
+            self._attr_extra_state_attributes, kwargs, VARIABLE_ATTR_SETTINGS, self.entity_id
+        )
+        if settings:
+            self._update_attr_settings(settings)
         if updated_attributes is not None:
-            self._attr_extra_state_attributes = copy.deepcopy(updated_attributes)
-            _LOGGER.debug(
-                "(%s) [async_update_variable] Final Attributes: %s",
-                self._attr_name,
-                updated_attributes,
-            )
-        else:
-            self._attr_extra_state_attributes = {}
+            self._attr_extra_state_attributes = updated_attributes
 
         _LOGGER.debug(
             "(%s) [updated] _attr_native_value: %s",
@@ -540,136 +484,55 @@ class Variable(RestoreSensor):
 
         Args:
             kwargs (Any): Payload containing an optional increment amount.
-
-        Raises:
-            TypeError: If the current value is not numeric.
-            ValueError: If the variable type or current string value is invalid.
         """
-        value_delta = kwargs.get(ATTR_VALUE_DELTA, 1)
-        _LOGGER.debug(
-            "(%s) [async_increment_variable] Incrementing by: %s",
-            self._attr_name,
-            value_delta,
-        )
-
         # Only allow increment for numeric types
-        if self._value_type not in ["number", None]:
-            _LOGGER.error(
-                "(%s) Cannot increment non-numeric variable. Current type: %s",
-                self._attr_name,
-                self._value_type,
-            )
-            raise ValueError(
-                f"Cannot increment non-numeric variable. Current type: {self._value_type}"
-            )
-
-        current_value = self._attr_native_value
-        if current_value is None:
-            current_value = 0
-
-        try:
-            # Convert current value to numeric if it's a string
-            if isinstance(current_value, str):
-                try:
-                    current_value = float(current_value)
-                except ValueError, TypeError:
-                    _LOGGER.error(
-                        "(%s) Cannot convert current value to number: %s",
-                        self._attr_name,
-                        current_value,
-                    )
-                    raise ValueError(
-                        f"Cannot convert current value to number: {current_value}"
-                    ) from None
-
-            if isinstance(current_value, bool) or not isinstance(current_value, int | float):
-                raise TypeError(
-                    f"Cannot increment non-numeric value. Current value: {current_value}"
-                )
-
-            new_value = current_value + value_delta
-
-            # Convert back to the appropriate type
-            if isinstance(new_value, float) and new_value.is_integer():
-                new_value = int(new_value)
-
-            _LOGGER.debug(
-                "(%s) [async_increment_variable] New Value: %s", self._attr_name, new_value
-            )
-            self._attr_native_value = new_value
-            self.async_write_ha_state()
-
-        except (ValueError, TypeError) as err:
-            _LOGGER.error("(%s) Increment error: %s", self._attr_name, err)
-            raise
+        self._adjust_value(kwargs.get(ATTR_VALUE_DELTA, 1), increment=True)
 
     async def async_decrement_variable(self, **kwargs: Any) -> None:
         """Decrease the numeric sensor value by the service delta.
 
         Args:
             kwargs (Any): Payload containing an optional decrement amount.
+        """
+        # Only allow decrement for numeric types
+        self._adjust_value(kwargs.get(ATTR_VALUE_DELTA, 1), increment=False)
+
+    def _adjust_value(self, delta: float, *, increment: bool) -> None:
+        """Apply a numeric delta while preserving the precision of integer strings.
+
+        Args:
+            delta (float): Amount supplied by the action.
+            increment (bool): Add the amount when true or subtract it otherwise.
 
         Raises:
             TypeError: If the current value is not numeric.
-            ValueError: If the variable type or current string value is invalid.
+            ValueError: If the declared type or a stored string is not numeric.
         """
-        value_delta = kwargs.get(ATTR_VALUE_DELTA, 1)
-        _LOGGER.debug(
-            "(%s) [async_decrement_variable] Decrementing by: %s",
-            self._attr_name,
-            value_delta,
-        )
-
-        # Only allow decrement for numeric types
-        if self._value_type not in ["number", None]:
-            _LOGGER.error(
-                "(%s) Cannot decrement non-numeric variable. Current type: %s",
-                self._attr_name,
-                self._value_type,
-            )
+        operation = "increment" if increment else "decrement"
+        if self._value_type not in ("number", None):
             raise ValueError(
-                f"Cannot decrement non-numeric variable. Current type: {self._value_type}"
+                f"Cannot {operation} non-numeric variable. Current type: {self._value_type}"
             )
 
-        current_value = self._attr_native_value
-        if current_value is None:
-            current_value = 0
+        current = self._attr_native_value
+        if current is None:
+            current = 0
+        # Convert current value to numeric if it's a string
+        if isinstance(current, str):
+            number = to_num(current)
+            if number is None:
+                raise ValueError(f"Cannot convert current value to number: {current}")
+            current = number
+        if isinstance(current, bool) or not isinstance(current, int | float):
+            raise TypeError(f"Cannot {operation} non-numeric value. Current value: {current}")
 
-        try:
-            # Convert current value to numeric if it's a string
-            if isinstance(current_value, str):
-                try:
-                    current_value = float(current_value)
-                except ValueError, TypeError:
-                    _LOGGER.error(
-                        "(%s) Cannot convert current value to number: %s",
-                        self._attr_name,
-                        current_value,
-                    )
-                    raise ValueError(
-                        f"Cannot convert current value to number: {current_value}"
-                    ) from None
-
-            if isinstance(current_value, bool) or not isinstance(current_value, int | float):
-                raise TypeError(
-                    f"Cannot decrement non-numeric value. Current value: {current_value}"
-                )
-
-            new_value = current_value - value_delta
-
-            # Convert back to the appropriate type
-            if isinstance(new_value, float) and new_value.is_integer():
-                new_value = int(new_value)
-
-            _LOGGER.debug(
-                "(%s) [async_decrement_variable] New Value: %s", self._attr_name, new_value
-            )
-            self._attr_native_value = new_value
-            self.async_write_ha_state()
-
-        except (ValueError, TypeError) as err:
-            _LOGGER.error("(%s) Decrement error: %s", self._attr_name, err)
-            raise
+        new_value = current + delta if increment else current - delta
+        # Convert back to the appropriate type
+        if isinstance(new_value, float) and new_value.is_integer():
+            new_value = int(new_value)
+        _LOGGER.debug("(%s) %s by %s", self._attr_name, operation, delta)
+        self._attr_native_value = new_value
+        self.async_write_ha_state()
 
 
 class VariableNoRecorder(Variable):

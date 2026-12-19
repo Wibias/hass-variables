@@ -3,225 +3,374 @@
     "step": {
       "user": {
         "menu_options": {
-          "add_sensor": "Create a Sensor Variable",
-          "add_binary_sensor": "Create a Binary Sensor Variable",
-          "add_device_tracker": "Create a Device Tracker (GPS) Variable",
-          "add_device": "Create a Device"
+          "add_sensor": "Add sensor",
+          "add_binary_sensor": "Add binary sensor",
+          "add_device_tracker": "Add GPS tracker",
+          "add_device": "Add device"
         }
       },
       "add_sensor": {
-        "title": "Variables+History - Sensor",
+        "title": "Add sensor",
         "data": {
-          "name": "Variable Name",
+          "name": "Name",
           "variable_id": "Variable ID",
           "icon": "Icon",
-          "device_class": "Device Class",
-          "device_id": "Associate Variable with a Device",
-          "restore": "Restore on Restart",
-          "force_update": "Force Update",
-          "exclude_from_recorder": "Exclude from Recorder"
+          "device_class": "Device class",
+          "device_id": "Device",
+          "restore": "Restore last state on restart",
+          "force_update": "Record unchanged values",
+          "exclude_from_recorder": "Exclude attributes from history"
         },
-        "description": "Create a new Sensor Variable\nSee [Configuration Options]({component_config_url}) on GitHub for details"
+        "description": "Use a short ID such as `kitchen_light`. Home Assistant uses it to create the entity ID. [Learn more]({component_config_url})",
+        "data_description": {
+          "restore": "Turn this off to use the initial values on every restart."
+        }
       },
       "sensor_page_2": {
-        "title": "Variables+History - Sensor Page 2",
+        "title": "Set the initial value",
         "data": {
-          "value": "Initial Value",
-          "tz_offset": "Initial Time Zone Offset",
-          "attributes": "Initial Attributes",
-          "state_class": "State Class",
-          "unit_of_measurement": "Unit of Measurement"
+          "value": "Initial value",
+          "tz_offset": "UTC offset",
+          "attributes": "Initial attributes",
+          "state_class": "State class",
+          "unit_of_measurement": "Unit of measurement"
         },
-        "description": "Create a new Sensor Variable Page 2\n\n**Variable:&nbsp;{disp_name}**\n**Device Class:&nbsp;{device_class}**\n**Value Type:&nbsp;{value_type}**"
+        "description": "**{disp_name}**\nUse these values on the first start and whenever restoring the last state is off."
       },
       "add_binary_sensor": {
-        "title": "Variables+History - Binary Sensor",
+        "title": "Add binary sensor",
         "data": {
-          "name": "Variable Name",
+          "name": "Name",
           "variable_id": "Variable ID",
           "icon": "Icon",
-          "value": "Initial Value",
-          "attributes": "Initial Attributes",
-          "device_class": "Device Class",
-          "device_id": "Associate Variable with a Device",
-          "restore": "Restore on Restart",
-          "force_update": "Force Update",
-          "exclude_from_recorder": "Exclude from Recorder"
+          "value": "Initial state",
+          "attributes": "Initial attributes",
+          "device_class": "Device class",
+          "device_id": "Device",
+          "restore": "Restore last state on restart",
+          "force_update": "Record unchanged values",
+          "exclude_from_recorder": "Exclude attributes from history"
         },
-        "description": "Create a new Binary Sensor Variable\nSee [Configuration Options]({component_config_url}) on GitHub for details"
+        "description": "Use a short ID such as `kitchen_light`. Home Assistant uses it to create the entity ID. [Learn more]({component_config_url})",
+        "data_description": {
+          "restore": "Turn this off to use the initial values on every restart."
+        }
       },
       "add_device_tracker": {
-        "title": "Variables+History - Device Tracker (GPS)",
+        "title": "Add GPS tracker",
         "data": {
-          "name": "Variable Name",
+          "name": "Name",
           "variable_id": "Variable ID",
           "icon": "Icon",
-          "latitude": "Initial Latitude",
-          "longitude": "Initial Longitude",
-          "location_name": "Initial Location Name (attribute only; does not set state)",
-          "gps_accuracy": "Initial GPS Accuracy",
-          "battery_level": "Initial Battery Level",
-          "attributes": "Initial Attributes",
-          "device_id": "Associate Variable with a Device",
-          "restore": "Restore on Restart",
-          "force_update": "Force Update",
-          "exclude_from_recorder": "Exclude from Recorder"
+          "latitude": "Latitude",
+          "longitude": "Longitude",
+          "location_name": "Location label (optional)",
+          "gps_accuracy": "GPS accuracy",
+          "battery_level": "Battery level",
+          "attributes": "Initial attributes",
+          "device_id": "Device",
+          "restore": "Restore last state on restart",
+          "force_update": "Record unchanged values",
+          "exclude_from_recorder": "Exclude attributes from history"
         },
-        "description": "Create a new Device Tracker (GPS) Variable\nSee [Configuration Options]({component_config_url}) on GitHub for details"
+        "description": "Use a short ID such as `kitchen_light`. Home Assistant uses it to create the entity ID. [Learn more]({component_config_url})",
+        "data_description": {
+          "location_name": "For display only. GPS or manual zones determine the state.",
+          "restore": "Turn this off to use the initial values on every restart."
+        }
       },
       "add_device": {
-        "title": "Variables+History - Device",
+        "title": "Add device",
         "data": {
-          "name": "Device Name",
+          "name": "Name",
           "configuration_url": "Configuration URL",
           "manufacturer": "Manufacturer",
-          "hw_version": "Hardware Version",
+          "hw_version": "Hardware version",
           "model": "Model",
           "model_id": "Model ID",
-          "serial_number": "Serial Number",
-          "sw_version": "Software Version"
+          "serial_number": "Serial number",
+          "sw_version": "Software version"
         },
-        "description": "Create a new Device\nSee [Configuration Options]({component_config_url}) on GitHub for details"
+        "description": "Group related variables under a single device. [Learn more]({component_config_url})"
       }
     },
     "error": {
-      "invalid_value_type": "The value entered is not compatible with the selected device_class: {device_class}. Expected {value_type}.",
-      "invalid_url": "Invalid URL",
-      "unknown": "Unexpected error"
+      "invalid_value_type": "Check the value format. For a temperature, enter a number such as 21.5.",
+      "invalid_url": "Enter a complete URL including https:// or http://.",
+      "unknown": "An unexpected error occurred.",
+      "invalid_attributes": "Enter key-value pairs. Use numeric list indexes such as `history[0]`."
     }
   },
   "options": {
     "step": {
       "init": {
         "menu_options": {
-          "change_sensor_value": "Change Value and Attributes",
-          "change_binary_sensor_value": "Change Value and Attributes",
-          "change_device_tracker_value": "Change Value and Attributes",
-          "sensor_options": "Change Options",
-          "binary_sensor_options": "Change Options",
-          "device_tracker_options": "Change Options",
-          "device_options": "Change Options"
+          "change_sensor_value": "Edit current value",
+          "change_binary_sensor_value": "Edit current state",
+          "change_device_tracker_value": "Edit current position",
+          "sensor_options": "Settings and initial values",
+          "binary_sensor_options": "Settings and initial values",
+          "device_tracker_options": "Settings and initial values",
+          "device_options": "Device settings"
         }
       },
       "sensor_options": {
-        "title": "Variables+History - Sensor",
+        "title": "Sensor settings",
         "data": {
-          "device_class": "Device Class",
-          "device_id": "Associate Variable with a Device",
-          "clear_device_id": "Clear Device Association",
-          "restore": "Restore on Restart",
-          "force_update": "Force Update",
-          "exclude_from_recorder": "Exclude from Recorder"
+          "device_class": "Device class",
+          "device_id": "Device",
+          "clear_device_id": "Unlink device",
+          "restore": "Restore last state on restart",
+          "force_update": "Record unchanged values",
+          "exclude_from_recorder": "Exclude attributes from history"
         },
-        "description": "**Updating Sensor:&nbsp;{disp_name}**\nSee [Configuration Options]({component_config_url}) on GitHub for details"
+        "description": "**{disp_name}**\n[Configuration guide]({component_config_url})",
+        "data_description": {
+          "restore": "Turn this off to use the initial values on every restart."
+        }
       },
       "sensor_options_page_2": {
-        "title": "Variables+History - Sensor Page 2",
+        "title": "Initial value and unit",
         "data": {
-          "value": "Value (typically only useful if Restore on Restart is False)",
-          "tz_offset": "Time Zone Offset (typically only useful if Restore on Restart is False)",
-          "attributes": "Attributes (typically only useful if Restore on Restart is False)",
-          "state_class": "State Class",
-          "unit_of_measurement": "Unit of Measurement"
+          "value": "Initial value",
+          "tz_offset": "UTC offset",
+          "attributes": "Initial attributes",
+          "state_class": "State class",
+          "unit_of_measurement": "Unit of measurement"
         },
-        "description": "Updating Sensor Variable Page 2\n\n**Variable:&nbsp;{disp_name}**\n**Device Class:&nbsp;{device_class}**\n**Value Type:&nbsp;{value_type}**"
+        "description": "**{disp_name}**\nUse these values on the first start and whenever restoring the last state is off."
       },
       "change_sensor_value": {
-        "title": "Variables+History - Change Sensor Value",
+        "title": "Edit current value",
         "data": {
-          "value": "Value",
-          "tz_offset": "Time Zone Offset",
-          "attributes": "Attributes"
+          "value": "Current value",
+          "tz_offset": "UTC offset",
+          "attributes": "Custom attributes"
         },
-        "description": "**Updating Sensor:&nbsp;{disp_name}**"
+        "description": "**{disp_name}**\nChanges apply immediately. Initial values stay the same.",
+        "data_description": {
+          "attributes": "Enter key-value pairs. Use '{}' to clear all custom attributes."
+        }
       },
       "change_binary_sensor_value": {
-        "title": "Variables+History - Change Binary Sensor Value",
+        "title": "Edit current state",
         "data": {
-          "value": "Value",
-          "attributes": "Attributes"
+          "value": "Current state",
+          "attributes": "Custom attributes"
         },
-        "description": "**Updating Binary Sensor:&nbsp;{disp_name}**"
+        "description": "**{disp_name}**\nChanges apply immediately. Initial values stay the same.",
+        "data_description": {
+          "attributes": "Enter key-value pairs. Use '{}' to clear all custom attributes."
+        }
       },
       "change_device_tracker_value": {
-        "title": "Variables+History - Device Tracker (GPS)",
+        "title": "Edit current position",
         "data": {
           "latitude": "Latitude",
           "longitude": "Longitude",
-          "location_name": "Location Name (attribute only; does not set state)",
-          "delete_location_name": "Delete Location Name",
-          "in_zones": "In Zones",
-          "delete_in_zones": "Clear In Zones",
-          "gps_accuracy": "GPS Accuracy",
-          "battery_level": "Battery Level",
-          "attributes": "Attributes"
+          "location_name": "Location label (optional)",
+          "delete_location_name": "Remove location label",
+          "in_zones": "Manual zones",
+          "delete_in_zones": "Clear manual zones and use GPS",
+          "gps_accuracy": "GPS accuracy",
+          "battery_level": "Battery level",
+          "attributes": "Custom attributes"
         },
-        "description": "**Updating Device Tracker:&nbsp;{disp_name}**\n**Current State:&nbsp;{dt_state}**\nState comes from coordinates or In Zones, not Location Name."
+        "description": "**{disp_name}**\nCurrent state · **{dt_state}**\nManual zones take priority over GPS coordinates.",
+        "data_description": {
+          "attributes": "Enter key-value pairs. Use '{}' to clear all custom attributes.",
+          "location_name": "For display only. GPS or manual zones determine the state."
+        }
       },
       "binary_sensor_options": {
-        "title": "Variables+History - Binary Sensor",
+        "title": "Binary sensor settings",
         "data": {
-          "value": "Value (typically only useful if Restore on Restart is False)",
-          "attributes": "Attributes (typically only useful if Restore on Restart is False)",
-          "device_class": "Device Class",
-          "device_id": "Associate Variable with a Device",
-          "clear_device_id": "Clear Device Association",
-          "restore": "Restore on Restart",
-          "force_update": "Force Update",
-          "exclude_from_recorder": "Exclude from Recorder"
+          "value": "Initial state",
+          "attributes": "Initial attributes",
+          "device_class": "Device class",
+          "device_id": "Device",
+          "clear_device_id": "Unlink device",
+          "restore": "Restore last state on restart",
+          "force_update": "Record unchanged values",
+          "exclude_from_recorder": "Exclude attributes from history"
         },
-        "description": "**Updating Binary Sensor:&nbsp;{disp_name}**\nSee [Configuration Options]({component_config_url}) on GitHub for details"
+        "description": "**{disp_name}**\nUse these values on the first start and whenever restoring the last state is off. [Configuration guide]({component_config_url})",
+        "data_description": {
+          "restore": "Turn this off to use the initial values on every restart."
+        }
       },
       "device_tracker_options": {
-        "title": "Variables+History - Device Tracker (GPS)",
+        "title": "GPS tracker settings",
         "data": {
-          "latitude": "Latitude (typically only useful if Restore on Restart is False)",
-          "longitude": "Longitude (typically only useful if Restore on Restart is False)",
-          "location_name": "Location Name (attribute only; typically only useful if Restore on Restart is False)",
-          "gps_accuracy": "GPS Accuracy (typically only useful if Restore on Restart is False)",
-          "battery_level": "Battery Level (typically only useful if Restore on Restart is False)",
-          "attributes": "Attributes (typically only useful if Restore on Restart is False)",
-          "device_id": "Associate Variable with a Device",
-          "clear_device_id": "Clear Device Association",
-          "restore": "Restore on Restart",
-          "force_update": "Force Update",
-          "exclude_from_recorder": "Exclude from Recorder"
+          "latitude": "Latitude",
+          "longitude": "Longitude",
+          "location_name": "Location label (optional)",
+          "gps_accuracy": "GPS accuracy",
+          "battery_level": "Battery level",
+          "attributes": "Initial attributes",
+          "device_id": "Device",
+          "clear_device_id": "Unlink device",
+          "restore": "Restore last state on restart",
+          "force_update": "Record unchanged values",
+          "exclude_from_recorder": "Exclude attributes from history"
         },
-        "description": "**Updating Device Tracker (GPS):&nbsp;{disp_name}**\nSee [Configuration Options]({component_config_url}) on GitHub for details"
+        "description": "**{disp_name}**\nUse these values on the first start and whenever restoring the last state is off. [Configuration guide]({component_config_url})",
+        "data_description": {
+          "location_name": "For display only. GPS or manual zones determine the state.",
+          "restore": "Turn this off to use the initial values on every restart."
+        }
       },
       "device_options": {
-        "title": "Variables+History - Device",
+        "title": "Device settings",
         "data": {
-          "name": "Device Name",
+          "name": "Name",
           "configuration_url": "Configuration URL",
           "manufacturer": "Manufacturer",
-          "hw_version": "Hardware Version",
+          "hw_version": "Hardware version",
           "model": "Model",
           "model_id": "Model ID",
-          "serial_number": "Serial Number",
-          "sw_version": "Software Version"
+          "serial_number": "Serial number",
+          "sw_version": "Software version"
         },
-        "description": "**Updating Device:&nbsp;{disp_name}**\nSee [Configuration Options]({component_config_url}) on GitHub for details"
+        "description": "**{disp_name}**\n[Configuration guide]({component_config_url})"
       }
     },
     "abort": {
-      "entity_not_found": "Variable entity not found",
-      "unknown": "Unexpected error",
-      "yaml_variable": "Cannot change options here for Variables created by YAML.\n\nTo use the User Interface to manage this Variable, you will need to:\n1. Remove it from YAML\n2. Restart Home Assistant\n3. Manually recreate it in Home Assistant, Integrations, +Add Integration.",
-      "yaml_update_error": "Unable to update YAML Sensor Variable",
-      "value_changed": "Variable Changed"
+      "entity_not_found": "This variable is unavailable. Check the entity and reopen the form.",
+      "unknown": "An unexpected error occurred.",
+      "yaml_variable": "This variable is managed in YAML. Edit it in your configuration and reload the integration.",
+      "yaml_update_error": "Could not update the YAML sensor.",
+      "value_changed": "Variable updated."
     },
     "error": {
-      "invalid_value_type": "The value entered is not compatible with the selected device_class: {device_class}. Expected {value_type}.",
-      "invalid_url": "Invalid URL",
-      "unknown": "Unexpected error"
+      "invalid_value_type": "Check the value format. For a temperature, enter a number such as 21.5.",
+      "invalid_url": "Enter a complete URL including https:// or http://.",
+      "unknown": "An unexpected error occurred.",
+      "invalid_attributes": "Enter key-value pairs. Use numeric list indexes such as `history[0]`.",
+      "update_failed": "Could not update the variable. Check that the entity is available and try again.",
+      "reload_failed": "Could not apply the settings. The previous configuration was restored. Check the log and retry."
     }
   },
   "selector": {
     "boolean_options": {
       "options": {
-        "true": "true",
-        "false": "false"
+        "None": "Unknown",
+        "true": "On",
+        "false": "Off"
+      }
+    },
+    "sensor_device_class": {
+      "options": {
+        "None": "No device class",
+        "absolute_humidity": "Absolute humidity",
+        "apparent_power": "Apparent power",
+        "aqi": "Air quality index (AQI)",
+        "area": "Area",
+        "atmospheric_pressure": "Atmospheric pressure",
+        "battery": "Battery level",
+        "blood_glucose_concentration": "Blood glucose",
+        "carbon_dioxide": "Carbon dioxide (CO₂)",
+        "carbon_monoxide": "Carbon monoxide (CO)",
+        "conductivity": "Conductivity",
+        "current": "Electric current",
+        "data_rate": "Data rate",
+        "data_size": "Data size",
+        "date": "Date",
+        "distance": "Distance",
+        "duration": "Duration",
+        "energy": "Energy",
+        "energy_distance": "Energy per distance",
+        "energy_storage": "Stored energy",
+        "frequency": "Frequency",
+        "gas": "Gas consumption",
+        "humidity": "Humidity",
+        "illuminance": "Illuminance",
+        "irradiance": "Irradiance",
+        "moisture": "Moisture",
+        "monetary": "Money",
+        "nitrogen_dioxide": "Nitrogen dioxide (NO₂)",
+        "nitrogen_monoxide": "Nitrogen monoxide (NO)",
+        "nitrous_oxide": "Nitrous oxide (N₂O)",
+        "ozone": "Ozone",
+        "ph": "pH",
+        "pm1": "Particulate matter (PM1)",
+        "pm10": "Particulate matter (PM10)",
+        "pm25": "Particulate matter (PM2.5)",
+        "pm4": "Particulate matter (PM4)",
+        "power": "Power",
+        "power_factor": "Power factor",
+        "precipitation": "Precipitation",
+        "precipitation_intensity": "Precipitation intensity",
+        "pressure": "Pressure",
+        "radon": "Radon",
+        "reactive_energy": "Reactive energy",
+        "reactive_power": "Reactive power",
+        "signal_strength": "Signal strength",
+        "sound_pressure": "Sound pressure",
+        "speed": "Speed",
+        "sulphur_dioxide": "Sulfur dioxide (SO₂)",
+        "temperature": "Temperature",
+        "temperature_delta": "Temperature difference",
+        "timestamp": "Timestamp",
+        "uptime": "Uptime",
+        "volatile_organic_compounds": "Volatile organic compounds (VOC)",
+        "volatile_organic_compounds_parts": "VOC concentration (ppm or ppb)",
+        "voltage": "Voltage",
+        "volume": "Volume",
+        "volume_flow_rate": "Volume flow rate",
+        "volume_storage": "Stored volume",
+        "water": "Water consumption",
+        "weight": "Weight",
+        "wind_direction": "Wind direction",
+        "wind_speed": "Wind speed"
+      }
+    },
+    "binary_sensor_device_class": {
+      "options": {
+        "None": "No device class",
+        "battery": "Low battery",
+        "battery_charging": "Battery charging",
+        "carbon_monoxide": "Carbon monoxide",
+        "cold": "Cold",
+        "connectivity": "Connectivity",
+        "door": "Door",
+        "garage_door": "Garage door",
+        "gas": "Gas",
+        "glass_break": "Glass break",
+        "heat": "Heat",
+        "light": "Light",
+        "lock": "Lock",
+        "moisture": "Moisture",
+        "motion": "Motion",
+        "moving": "Moving",
+        "occupancy": "Occupancy",
+        "opening": "Opening",
+        "plug": "Plug",
+        "power": "Power",
+        "presence": "Presence",
+        "problem": "Problem",
+        "running": "Running",
+        "safety": "Safety",
+        "smoke": "Smoke",
+        "sound": "Sound",
+        "tamper": "Tampering",
+        "update": "Update available",
+        "vibration": "Vibration",
+        "window": "Window"
+      }
+    },
+    "state_class": {
+      "options": {
+        "None": "No state class",
+        "measurement": "Measurement",
+        "measurement_angle": "Angle measurement",
+        "total": "Total",
+        "total_increasing": "Increasing total"
+      }
+    },
+    "unit": {
+      "options": {
+        "None": "No unit"
       }
     }
   }

@@ -8,9 +8,31 @@ import datetime
 import logging
 from typing import Any, Never
 
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 import homeassistant.util.dt as dt_util
+import voluptuous as vol
+import yaml
+
+from .const import (
+    ATTR_ATTRIBUTES,
+    ATTR_REMOVE_ATTRIBUTES,
+    ATTR_REPLACE_ATTRIBUTES,
+    CONF_VARIABLE_ID,
+    DEFAULT_REPLACE_ATTRIBUTES,
+)
 
 _LOGGER = logging.getLogger(__name__)
+
+ATTRIBUTE_UPDATE_SCHEMA: dict[str | vol.Marker, Any] = {
+    vol.Optional(ATTR_ATTRIBUTES): dict,
+    vol.Optional(ATTR_REPLACE_ATTRIBUTES, default=DEFAULT_REPLACE_ATTRIBUTES): cv.boolean,
+    vol.Optional(ATTR_REMOVE_ATTRIBUTES): vol.All(
+        cv.ensure_list, [vol.All(str, vol.Length(min=1))]
+    ),
+}
 
 _WRAPPING_QUOTE_PAIRS: dict[str, str] = {
     "'": "'",
@@ -70,6 +92,68 @@ def _parse_attribute_path(path: str) -> list[str | int]:
     return tokens
 
 
+async def async_update_variable_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    data: Mapping[str, Any],
+) -> None:
+    """Apply a variable configuration with one reload, restoring the old data on failure.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the integration.
+        entry (ConfigEntry): Sensor, binary sensor or tracker being changed.
+        data (Mapping[str, Any]): Complete replacement configuration.
+
+    Raises:
+        HomeAssistantError: If Home Assistant rejects the new configuration.
+    """
+    previous_data = entry.data
+    previous_options = entry.options
+    variable_id = data.get(CONF_VARIABLE_ID, entry.entry_id)
+    hass.config_entries.async_update_entry(entry, data=data, options={})
+    failure = None
+    try:
+        if await hass.config_entries.async_reload(entry.entry_id) is not False:
+            return
+    except HomeAssistantError as err:
+        failure = err
+
+    hass.config_entries.async_update_entry(entry, data=previous_data, options=previous_options)
+    try:
+        rollback_ok = await hass.config_entries.async_reload(entry.entry_id)
+    except HomeAssistantError:
+        _LOGGER.exception(
+            "Error reloading %s after restoring its prior config-entry data", variable_id
+        )
+    else:
+        if rollback_ok is False:
+            _LOGGER.error(
+                "Reload returned false for %s after restoring its prior config-entry data",
+                variable_id,
+            )
+    raise HomeAssistantError(
+        f"Failed to reload variable {variable_id} and restored its prior configuration"
+    ) from failure
+
+
+def is_valid_attribute_path(path: str) -> bool:
+    """Check a live editor key without expanding its list indexes.
+
+    Args:
+        path (str): Literal attribute name or bracket path.
+
+    Returns:
+        bool: True if the path can be assigned at the root of a mapping.
+    """
+    if "[" not in path:
+        return bool(path)
+    try:
+        tokens = _parse_attribute_path(path)
+    except ValueError:
+        return False
+    return bool(tokens) and isinstance(tokens[0], str)
+
+
 def _unwrap_matching_quotes(value: str) -> str:
     """Remove one layer of matching wrapping quotes from a string.
 
@@ -88,13 +172,48 @@ def _unwrap_matching_quotes(value: str) -> str:
     return value
 
 
-def set_nested_attribute(target: MutableMapping[str, Any], path: str, value: Any) -> None:
+def _path_container(
+    existing: Any, next_token: str | int, owned: set[int] | None
+) -> MutableMapping[str, Any] | list[Any]:
+    """Get a compatible child, copying a published container only on first write.
+
+    Args:
+        existing (Any): Current value at this point on the path.
+        next_token (str | int): Next key or list index to write.
+        owned (set[int] | None): IDs of containers private to this batch, or
+            None when editing a fully independent mapping in place.
+
+    Returns:
+        MutableMapping[str, Any] | list[Any]: A writable child container.
+    """
+    child: MutableMapping[str, Any] | list[Any]
+    if isinstance(next_token, int):
+        child = existing if isinstance(existing, list) else []
+    else:
+        child = existing if isinstance(existing, MutableMapping) else {}
+
+    if owned is not None and id(child) not in owned:
+        if child is existing:
+            child = child.copy() if isinstance(child, list) else dict(child)
+        owned.add(id(child))
+    return child
+
+
+def set_nested_attribute(
+    target: MutableMapping[str, Any],
+    path: str,
+    value: Any,
+    *,
+    owned: set[int] | None = None,
+) -> None:
     """Set a deeply nested mapping or list value from bracket-path notation.
 
     Args:
         target (MutableMapping[str, Any]): Mutable mapping to update in place.
         path (str): Dot- and bracket-delimited path to the target value.
         value (Any): Value to deep-copy into the target path.
+        owned (set[int] | None): Track private containers when updating a shallow
+            copy of a published state. Omit for normal in-place changes.
 
     Raises:
         ValueError: If the path is empty or has invalid bracket notation.
@@ -115,58 +234,121 @@ def set_nested_attribute(target: MutableMapping[str, Any], path: str, value: Any
             if is_last:
                 current[token] = copy.deepcopy(value)
             else:
-                next_token = tokens[idx + 1]
-                existing = current.get(token)
-                if isinstance(next_token, int):
-                    if not isinstance(existing, list):
-                        existing = []
-                elif not isinstance(existing, MutableMapping):
-                    existing = {}
-                current[token] = existing
-                current = existing
+                current[token] = _path_container(current.get(token), tokens[idx + 1], owned)
+                current = current[token]
         else:
             if not isinstance(current, list):
                 raise _AttributePathTypeError(
                     f"Expected list while navigating attribute path: {path}"
                 )
-            list_next_token = tokens[idx + 1] if not is_last else None
             if is_last:
                 while len(current) <= token:
                     current.append(None)
                 current[token] = copy.deepcopy(value)
             else:
-                next_container: list[Any] | MutableMapping[str, Any] = (
-                    [] if isinstance(list_next_token, int) else {}
-                )
+                next_token = tokens[idx + 1]
                 while len(current) <= token:
-                    current.append(copy.deepcopy(next_container))
-                if isinstance(list_next_token, int):
-                    if not isinstance(current[token], list):
-                        current[token] = []
-                elif not isinstance(current[token], MutableMapping):
-                    current[token] = {}
+                    current.append([] if isinstance(next_token, int) else {})
+                current[token] = _path_container(current[token], next_token, owned)
                 current = current[token]
 
 
 def merge_attribute_dict(
-    existing: Mapping[str, Any] | None, updates: Mapping[str, Any]
+    existing: Mapping[str, Any] | None,
+    updates: Mapping[str, Any],
+    *,
+    share_untouched: bool = False,
 ) -> dict[str, Any]:
-    """Deep-copy and merge attributes, resolving bracket-path keys.
+    """Merge attributes, resolving bracket-path keys without modifying either input.
 
     Args:
         existing (Mapping[str, Any] | None): Existing attributes to preserve, if any.
         updates (Mapping[str, Any]): New attributes to merge into the result.
+        share_untouched (bool): Allow a state update to reuse unchanged branches.
 
     Returns:
-        dict[str, Any]: A deep-copied attribute mapping containing both inputs.
+        dict[str, Any]: A merged mapping, fully independent by default.
     """
-    merged = copy.deepcopy(dict(existing)) if existing is not None else {}
+    merged = dict(existing or {})
+    owned: set[int] | None = None
+    if share_untouched:
+        owned = set()
+    else:
+        merged = copy.deepcopy(merged)
     for attr, value in updates.items():
         if isinstance(attr, str) and "[" in attr:
-            set_nested_attribute(merged, attr, value)
+            set_nested_attribute(merged, attr, value, owned=owned)
         else:
             merged[attr] = copy.deepcopy(value)
     return merged
+
+
+def prepare_attribute_update(
+    existing: Mapping[str, Any] | None,
+    data: Mapping[str, Any],
+    settings: Mapping[str, str],
+    entity_id: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Stage custom attributes and special settings before changing an entity.
+
+    Args:
+        existing (Mapping[str, Any] | None): The last published custom attributes.
+        data (Mapping[str, Any]): Arguments from the entity action.
+        settings (Mapping[str, str]): Keys handled by the entity as special settings.
+        entity_id (str): Entity identifier for validation errors.
+
+    Returns:
+        tuple[dict[str, Any] | None, dict[str, Any]]: New custom attributes, or
+            None to keep the current mapping, and the settings safe to apply.
+            An invalid batch leaves both unchanged.
+    """
+    replace = data.get(ATTR_REPLACE_ATTRIBUTES, False)
+    remove = data.get(ATTR_REMOVE_ATTRIBUTES, ())
+    attributes = data.get(ATTR_ATTRIBUTES)
+    if attributes is None:
+        if not remove:
+            return ({} if replace else None), {}
+        attributes = {}
+    if isinstance(attributes, str):
+        try:
+            attributes = yaml.safe_load(attributes)
+        except yaml.YAMLError as err:
+            _LOGGER.error("(%s) Failed to parse attributes string: %s", entity_id, err)
+            return None, {}
+    if not isinstance(attributes, Mapping):
+        _LOGGER.error("(%s) AttributeError: Attributes must be a dictionary", entity_id)
+        return None, {}
+
+    updates: dict[str, Any] = {}
+    special: dict[str, Any] = {}
+    nested = False
+    for key, value in attributes.items():
+        if not isinstance(key, str) or not key:
+            _LOGGER.error("(%s) AttributeError: Expected nonempty string keys", entity_id)
+            return None, {}
+        if key in settings:
+            special[key] = value
+        else:
+            updates[key] = value
+            nested |= "[" in key
+    if not updates and not remove:
+        return ({} if replace else None), special
+
+    # A flat patch only replaces top-level keys. Nested writes need a private
+    # copy of the old containers so previously published states stay unchanged.
+    base = None if replace else existing
+    try:
+        if nested:
+            merged = merge_attribute_dict(base, updates, share_untouched=True)
+        else:
+            merged = {**(base or {}), **copy.deepcopy(updates)}
+    except ValueError as err:
+        _LOGGER.error("(%s) AttributeError: %s", entity_id, err)
+        return None, {}
+
+    for key in (remove,) if isinstance(remove, str) else remove:
+        merged.pop(key, None)
+    return merged, special
 
 
 def to_num(s: str) -> int | float | None:

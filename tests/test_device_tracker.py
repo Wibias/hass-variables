@@ -43,6 +43,145 @@ from tests.common import mock_restore_cache
 from tests.types import ConfigEntryFactory
 
 
+@pytest.mark.parametrize("manual", [False, True])
+async def test_tracker_reload_preserves_zone_source(
+    hass: HomeAssistant, config_entry_factory: ConfigEntryFactory, manual: bool
+) -> None:
+    """Distinguish a manual zone from an identical GPS-derived zone after reload.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the tracker.
+        config_entry_factory (ConfigEntryFactory): Factory that creates the tracker.
+        manual (bool): Whether the user explicitly pinned the starting zone.
+    """
+    entity_id = "device_tracker.zone_source"
+    zone_id = "zone.workshop"
+    hass.states.async_set(
+        zone_id,
+        "0",
+        {
+            ATTR_FRIENDLY_NAME: "Workshop",
+            ATTR_LATITUDE: 41.5,
+            ATTR_LONGITUDE: -74.5,
+            "radius": 100,
+            "passive": False,
+        },
+    )
+    entry = config_entry_factory(
+        {
+            CONF_ENTITY_PLATFORM: Platform.DEVICE_TRACKER,
+            CONF_VARIABLE_ID: "zone_source",
+            CONF_YAML_VARIABLE: False,
+            CONF_RESTORE: True,
+            ATTR_LATITUDE: 41.5,
+            ATTR_LONGITUDE: -74.5,
+        }
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    if manual:
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_UPDATE_DEVICE_TRACKER,
+            {"entity_id": [entity_id], ATTR_IN_ZONES: [zone_id]},
+            blocking=True,
+        )
+    before = hass.states.get(entity_id)
+    assert before is not None
+    assert before.state == "Workshop"
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_UPDATE_DEVICE_TRACKER,
+        {"entity_id": [entity_id], ATTR_LATITUDE: 40.0},
+        blocking=True,
+    )
+    after = hass.states.get(entity_id)
+    assert after is not None
+    assert after.state == ("Workshop" if manual else STATE_NOT_HOME)
+
+
+@pytest.mark.parametrize(
+    ("cached_latitude", "cached_zones", "configured", "expected"),
+    [
+        pytest.param(41.5, ["zone.workshop"], False, STATE_NOT_HOME, id="automatic"),
+        pytest.param(40.0, [], False, "Workshop", id="outside"),
+        pytest.param(40.0, ["zone.workshop"], False, "Workshop", id="manual"),
+        pytest.param(41.5, ["zone.workshop"], True, "Workshop", id="configured"),
+    ],
+)
+async def test_tracker_migrates_legacy_zone_membership(
+    hass: HomeAssistant,
+    config_entry_factory: ConfigEntryFactory,
+    cached_latitude: float,
+    cached_zones: list[str],
+    configured: bool,
+    expected: str,
+) -> None:
+    """Infer legacy zone overrides once and keep that choice on the next reload.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the tracker.
+        config_entry_factory (ConfigEntryFactory): Factory that creates the tracker.
+        cached_latitude (float): Last known latitude.
+        cached_zones (list[str]): Old public zone membership without restore metadata.
+        configured (bool): Whether the configuration pins the zone.
+        expected (str): State after moving to the opposite side of the zone boundary.
+    """
+    entity_id = "device_tracker.legacy_zone"
+    zone_id = "zone.workshop"
+    hass.states.async_set(
+        zone_id,
+        "0",
+        {
+            ATTR_FRIENDLY_NAME: "Workshop",
+            ATTR_LATITUDE: 41.5,
+            ATTR_LONGITUDE: -74.5,
+            "radius": 100,
+            "passive": False,
+        },
+    )
+    cached = {
+        ATTR_LATITUDE: cached_latitude,
+        ATTR_LONGITUDE: -74.5,
+        ATTR_GPS_ACCURACY: 5,
+        ATTR_IN_ZONES: cached_zones,
+        "source": "legacy",
+    }
+    mock_restore_cache(
+        hass, [State(entity_id, "Workshop" if cached_zones else STATE_NOT_HOME, cached)]
+    )
+    entry = config_entry_factory(
+        {
+            CONF_ENTITY_PLATFORM: Platform.DEVICE_TRACKER,
+            CONF_VARIABLE_ID: "legacy_zone",
+            CONF_RESTORE: True,
+            ATTR_LATITUDE: 39.0,
+            ATTR_LONGITUDE: -75.0,
+            **({ATTR_IN_ZONES: [zone_id]} if configured else {}),
+        }
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    before = hass.states.get(entity_id)
+    assert before is not None
+    assert before.state == ("Workshop" if cached_zones else STATE_NOT_HOME)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_UPDATE_DEVICE_TRACKER,
+        {"entity_id": [entity_id], ATTR_LATITUDE: 40.0 if cached_latitude == 41.5 else 41.5},
+        blocking=True,
+    )
+    after = hass.states.get(entity_id)
+    assert after is not None
+    assert after.state == expected
+    assert after.attributes["source"] == "legacy"
+
+
 async def test_device_tracker_restore_cache_is_applied_during_config_entry_setup(
     hass: HomeAssistant,
     config_entry_factory: ConfigEntryFactory,

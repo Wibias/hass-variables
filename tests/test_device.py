@@ -41,6 +41,32 @@ from custom_components.variable.device import (
 from tests.types import ConfigEntryFactory
 
 
+async def test_create_device_skips_unrelated_variables(
+    hass: HomeAssistant,
+    config_entry_factory: ConfigEntryFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Avoid reloading unrelated variables when adding an empty helper device.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the integration.
+        config_entry_factory (ConfigEntryFactory): Factory that creates registered entries.
+        monkeypatch (pytest.MonkeyPatch): Fixture used to observe scheduled reloads.
+    """
+    sensor = config_entry_factory(
+        {CONF_ENTITY_PLATFORM: Platform.SENSOR, CONF_VARIABLE_ID: "unrelated_sensor"}
+    )
+    assert await hass.config_entries.async_setup(sensor.entry_id)
+    await hass.async_block_till_done()
+    device = config_entry_factory({CONF_ENTITY_PLATFORM: CONF_DEVICE, CONF_NAME: "New Hub"})
+    schedule_reload = Mock()
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", schedule_reload)
+    assert await hass.config_entries.async_setup(device.entry_id)
+    await hass.async_block_till_done()
+    assert _get_device_for_entry(dr.async_get(hass), device) is not None
+    schedule_reload.assert_not_called()
+
+
 async def test_create_device_reloads_only_linked_variable_entities(
     hass: HomeAssistant,
     config_entry_factory: ConfigEntryFactory,

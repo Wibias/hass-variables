@@ -3,184 +3,374 @@
     "step": {
       "user": {
         "menu_options": {
-          "add_sensor": "Vytvorte premennú snímača",
-          "add_binary_sensor": "Vytvorte binárnu premennú snímača",
-          "add_device_tracker": "Vytvorte premennú sledovania zariadenia (GPS)."
+          "add_sensor": "Pridať snímač",
+          "add_binary_sensor": "Pridať binárny snímač",
+          "add_device_tracker": "Pridať GPS sledovanie",
+          "add_device": "Pridať zariadenie"
         }
       },
       "add_sensor": {
-        "title": "Premenné+história - Snímač",
+        "title": "Pridať snímač",
         "data": {
-          "name": "Názov premennej",
+          "name": "Názov",
           "variable_id": "ID premennej",
           "icon": "Ikona",
           "device_class": "Trieda zariadenia",
-          "restore": "Obnoviť pri reštarte",
-          "force_update": "Vynútiť aktualizáciu",
-          "exclude_from_recorder": "Vylúčiť zo záznamu"
+          "device_id": "Zariadenie",
+          "restore": "Obnoviť posledný stav pri reštarte",
+          "force_update": "Zaznamenať aj nezmenené hodnoty",
+          "exclude_from_recorder": "Neukladať atribúty do histórie"
         },
-        "description": "Vytvorte novú premennú snímača\nPozri [Configuration Options]({component_config_url}) na GitHube pre detaily"
+        "description": "Použite krátke ID, napríklad `svetlo_kuchyna`. Home Assistant z neho vytvorí ID entity. [Viac informácií]({component_config_url})",
+        "data_description": {
+          "restore": "Vypnite túto možnosť, ak chcete pri každom reštarte použiť počiatočné hodnoty."
+        }
       },
       "sensor_page_2": {
-        "title": "Premenné+história - Snímač Strana 2",
+        "title": "Nastaviť počiatočnú hodnotu",
         "data": {
           "value": "Počiatočná hodnota",
-          "tz_offset": "Posun počiatočného časového pásma",
+          "tz_offset": "Posun voči UTC",
           "attributes": "Počiatočné atribúty",
           "state_class": "Trieda stavu",
-          "unit_of_measurement": "Jednotky merania"
+          "unit_of_measurement": "Merná jednotka"
         },
-        "description": "Vytvorte novú stránku premennej snímača 2\n\n**Premenná:&nbsp;{disp_name}**\n**Trieda zariadenia:&nbsp;{device_class}**\n**Typ hodnoty:&nbsp;{value_type}**"
+        "description": "**{disp_name}**\nTieto hodnoty sa použijú pri prvom spustení a pri reštarte bez obnovenia posledného stavu."
       },
       "add_binary_sensor": {
-        "title": "Premenné+história - Binárny snímač",
+        "title": "Pridať binárny snímač",
         "data": {
-          "name": "Názov premennej",
+          "name": "Názov",
           "variable_id": "ID premennej",
           "icon": "Ikona",
-          "value": "Počiatočná hodnota",
+          "value": "Počiatočný stav",
           "attributes": "Počiatočné atribúty",
           "device_class": "Trieda zariadenia",
-          "restore": "Obnoviť pri reštarte",
-          "force_update": "Vynútiť aktualizáciu",
-          "exclude_from_recorder": "Vylúčiť zo záznamu"
+          "device_id": "Zariadenie",
+          "restore": "Obnoviť posledný stav pri reštarte",
+          "force_update": "Zaznamenať aj nezmenené hodnoty",
+          "exclude_from_recorder": "Neukladať atribúty do histórie"
         },
-        "description": "Vytvorte novú premennú binárneho snímača\nPozri [Configuration Options]({component_config_url}) na GitHube pre detaily"
+        "description": "Použite krátke ID, napríklad `svetlo_kuchyna`. Home Assistant z neho vytvorí ID entity. [Viac informácií]({component_config_url})",
+        "data_description": {
+          "restore": "Vypnite túto možnosť, ak chcete pri každom reštarte použiť počiatočné hodnoty."
+        }
       },
       "add_device_tracker": {
-        "title": "Premenné+história - Sledovanie zariadení (GPS)",
+        "title": "Pridať GPS sledovanie",
         "data": {
-          "name": "Názov premennej",
+          "name": "Názov",
           "variable_id": "ID premennej",
           "icon": "Ikona",
-          "latitude": "Počiatočná zemepisná šírka",
-          "longitude": "Počiatočná zemepisná dĺžka",
-          "location_name": "Názov počiatočného miesta (iba atribút; nenastavuje stav)",
-          "gps_accuracy": "Počiatočná presnosť GPS",
-          "battery_level": "Počiatočná úroveň nabitia batérie",
+          "latitude": "Zemepisná šírka",
+          "longitude": "Zemepisná dĺžka",
+          "location_name": "Názov miesta (voliteľný)",
+          "gps_accuracy": "Presnosť GPS",
+          "battery_level": "Úroveň batérie",
           "attributes": "Počiatočné atribúty",
-          "restore": "Obnoviť pri reštarte",
-          "force_update": "Vynútiť aktualizáciu",
-          "exclude_from_recorder": "Vylúčiť zo záznamu"
+          "device_id": "Zariadenie",
+          "restore": "Obnoviť posledný stav pri reštarte",
+          "force_update": "Zaznamenať aj nezmenené hodnoty",
+          "exclude_from_recorder": "Neukladať atribúty do histórie"
         },
-        "description": "Vytvorte novú premennú sledovania zariadenia (GPS)\nPozri [Configuration Options]({component_config_url}) na GitHube pre detaily"
+        "description": "Použite krátke ID, napríklad `svetlo_kuchyna`. Home Assistant z neho vytvorí ID entity. [Viac informácií]({component_config_url})",
+        "data_description": {
+          "location_name": "Slúži iba na zobrazenie. Stav určujú súradnice GPS alebo ručne nastavené zóny.",
+          "restore": "Vypnite túto možnosť, ak chcete pri každom reštarte použiť počiatočné hodnoty."
+        }
+      },
+      "add_device": {
+        "title": "Pridať zariadenie",
+        "data": {
+          "name": "Názov",
+          "configuration_url": "URL konfigurácie",
+          "manufacturer": "Výrobca",
+          "hw_version": "Verzia hardvéru",
+          "model": "Model",
+          "model_id": "ID modelu",
+          "serial_number": "Sériové číslo",
+          "sw_version": "Verzia softvéru"
+        },
+        "description": "Zoskupte súvisiace premenné do jedného zariadenia. [Viac informácií]({component_config_url})"
       }
     },
     "error": {
-      "invalid_value_type": "Zadaná hodnota nie je kompatibilná s vybratou hodnotou device_class: {device_class}. Očakávané {value_type}.",
-      "unknown": "Neočekávaná chyba"
+      "invalid_value_type": "Skontrolujte formát hodnoty. Pre teplotu zadajte číslo, napríklad 21.5.",
+      "invalid_url": "Zadajte celú URL vrátane https:// alebo http://.",
+      "unknown": "Vyskytla sa neočakávaná chyba.",
+      "invalid_attributes": "Zadajte dvojice kľúčov a hodnôt. V zoznamoch použite číselný index, napríklad `historia[0]`."
     }
   },
   "options": {
     "step": {
       "init": {
         "menu_options": {
-          "change_sensor_value": "Zmeňte hodnotu a atribúty",
-          "change_binary_sensor_value": "Zmeňte hodnotu a atribúty",
-          "change_device_tracker_value": "Zmeňte hodnotu a atribúty",
-          "sensor_options": "Zmeniť možnosti",
-          "binary_sensor_options": "Zmeniť možnosti",
-          "device_tracker_options": "Zmeniť možnosti"
+          "change_sensor_value": "Zmeniť aktuálnu hodnotu",
+          "change_binary_sensor_value": "Zmeniť aktuálny stav",
+          "change_device_tracker_value": "Zmeniť aktuálnu polohu",
+          "sensor_options": "Nastavenia a počiatočné hodnoty",
+          "binary_sensor_options": "Nastavenia a počiatočné hodnoty",
+          "device_tracker_options": "Nastavenia a počiatočné hodnoty",
+          "device_options": "Nastavenia zariadenia"
         }
       },
       "sensor_options": {
-        "title": "Premenné+história - snímač",
+        "title": "Nastavenia snímača",
         "data": {
           "device_class": "Trieda zariadenia",
-          "restore": "Obnoviť pri reštarte",
-          "force_update": "Vynútiť aktualizáciu",
-          "exclude_from_recorder": "Vylúčiť zo záznamu"
+          "device_id": "Zariadenie",
+          "clear_device_id": "Zrušiť prepojenie so zariadením",
+          "restore": "Obnoviť posledný stav pri reštarte",
+          "force_update": "Zaznamenať aj nezmenené hodnoty",
+          "exclude_from_recorder": "Neukladať atribúty do histórie"
         },
-        "description": "**Aktualizácia snímača:&nbsp;{disp_name}**\nPozri [Configuration Options]({component_config_url}) na GitHube pre detaily"
+        "description": "**{disp_name}**\n[Návod]({component_config_url})",
+        "data_description": {
+          "restore": "Vypnite túto možnosť, ak chcete pri každom reštarte použiť počiatočné hodnoty."
+        }
       },
       "sensor_options_page_2": {
-        "title": "Premenné+história - snímač Strana 2",
+        "title": "Počiatočná hodnota a jednotka",
         "data": {
-          "value": "Hodnota (zvyčajne užitočná iba vtedy, ak je možnosť Obnoviť pri reštarte nastavená na hodnotu False)",
-          "tz_offset": "Posun časového pásma",
-          "attributes": "Atribúty (zvyčajne užitočné iba vtedy, ak je možnosť Obnoviť pri reštarte nastavená na hodnotu False)",
+          "value": "Počiatočná hodnota",
+          "tz_offset": "Posun voči UTC",
+          "attributes": "Počiatočné atribúty",
           "state_class": "Trieda stavu",
-          "unit_of_measurement": "Jednotky merania"
+          "unit_of_measurement": "Merná jednotka"
         },
-        "description": "Aktualizácia premennej snímača Strana 2\n\n**Premenná:&nbsp;{disp_name}**\n**Trieda zariadenia:&nbsp;{device_class}**\n**Typ hodnoty:&nbsp;{value_type}**"
+        "description": "**{disp_name}**\nTieto hodnoty sa použijú pri prvom spustení a pri reštarte bez obnovenia posledného stavu."
       },
       "change_sensor_value": {
-        "title": "Premenné+História - Zmena hodnoty senzora",
+        "title": "Zmeniť aktuálnu hodnotu",
         "data": {
-          "value": "Hodnota",
-          "tz_offset": "Posun časového pásma",
-          "attributes": "Atribúty"
+          "value": "Aktuálna hodnota",
+          "tz_offset": "Posun voči UTC",
+          "attributes": "Vlastné atribúty"
         },
-        "description": "**Aktualizácia senzora:&nbsp;{disp_name}**"
+        "description": "**{disp_name}**\nZmeny sa prejavia ihneď. Počiatočné hodnoty zostanú zachované.",
+        "data_description": {
+          "attributes": "Zadajte dvojice kľúčov a hodnôt. Zadaním '{}' odstránite všetky vlastné atribúty."
+        }
       },
       "change_binary_sensor_value": {
-        "title": "Premenné+História – Zmeňte hodnotu binárneho senzora",
+        "title": "Zmeniť aktuálny stav",
         "data": {
-          "value": "Hodnota",
-          "attributes": "Atribúty"
+          "value": "Aktuálny stav",
+          "attributes": "Vlastné atribúty"
         },
-        "description": "**Aktualizácia binárneho senzora:&nbsp;{disp_name}**"
+        "description": "**{disp_name}**\nZmeny sa prejavia ihneď. Počiatočné hodnoty zostanú zachované.",
+        "data_description": {
+          "attributes": "Zadajte dvojice kľúčov a hodnôt. Zadaním '{}' odstránite všetky vlastné atribúty."
+        }
       },
       "change_device_tracker_value": {
-        "title": "Premenné+História – Sledovanie zariadení (GPS)",
+        "title": "Zmeniť aktuálnu polohu",
         "data": {
           "latitude": "Zemepisná šírka",
           "longitude": "Zemepisná dĺžka",
-          "location_name": "Názov miesta (iba atribút; nenastavuje stav)",
+          "location_name": "Názov miesta (voliteľný)",
           "delete_location_name": "Odstrániť názov miesta",
-          "in_zones": "V zónach",
-          "delete_in_zones": "Vymazať zóny",
+          "in_zones": "Ručne nastavené zóny",
+          "delete_in_zones": "Vymazať ručne nastavené zóny a použiť GPS",
           "gps_accuracy": "Presnosť GPS",
           "battery_level": "Úroveň batérie",
-          "attributes": "Atribúty"
+          "attributes": "Vlastné atribúty"
         },
-        "description": "**Aktualizuje sa nástroj na sledovanie zariadenia:&nbsp;{disp_name}**\n**Aktuálny stav:&nbsp;{dt_state}**\nStav vychádza zo súradníc alebo zón (In Zones), nie z názvu miesta."
+        "description": "**{disp_name}**\nAktuálny stav · **{dt_state}**\nRučne nastavené zóny majú prednosť pred súradnicami GPS.",
+        "data_description": {
+          "attributes": "Zadajte dvojice kľúčov a hodnôt. Zadaním '{}' odstránite všetky vlastné atribúty.",
+          "location_name": "Slúži iba na zobrazenie. Stav určujú súradnice GPS alebo ručne nastavené zóny."
+        }
       },
       "binary_sensor_options": {
-        "title": "Premenné+história - binárny snímač",
+        "title": "Nastavenia binárneho snímača",
         "data": {
-          "value": "Hodnota (zvyčajne užitočná iba vtedy, ak je možnosť Obnoviť pri reštarte nastavená na hodnotu False)",
-          "attributes": "Atribúty (zvyčajne užitočné iba vtedy, ak je možnosť Obnoviť pri reštarte nastavená na hodnotu False)",
+          "value": "Počiatočný stav",
+          "attributes": "Počiatočné atribúty",
           "device_class": "Trieda zariadenia",
-          "restore": "Obnoviť pri reštarte",
-          "force_update": "Vynútiť aktualizáciu",
-          "exclude_from_recorder": "Vylúčiť zo záznamu"
+          "device_id": "Zariadenie",
+          "clear_device_id": "Zrušiť prepojenie so zariadením",
+          "restore": "Obnoviť posledný stav pri reštarte",
+          "force_update": "Zaznamenať aj nezmenené hodnoty",
+          "exclude_from_recorder": "Neukladať atribúty do histórie"
         },
-        "description": "**Aktualizácia binárneho snímača:&nbsp;{disp_name}**\nPozri [Configuration Options]({component_config_url}) na GitHube pre detaily"
+        "description": "**{disp_name}**\nTieto hodnoty sa použijú pri prvom spustení a pri reštarte bez obnovenia posledného stavu. [Návod]({component_config_url})",
+        "data_description": {
+          "restore": "Vypnite túto možnosť, ak chcete pri každom reštarte použiť počiatočné hodnoty."
+        }
       },
       "device_tracker_options": {
-        "title": "Premenné+história - Sledovanie zariadení (GPS)",
+        "title": "Nastavenia GPS sledovania",
         "data": {
-          "latitude": "Zemepisná šírka (zvyčajne užitočné iba vtedy, ak je možnosť Obnoviť pri reštarte nastavená na hodnotu False)",
-          "longitude": "Zemepisná dĺžka (zvyčajne užitočné iba vtedy, ak je možnosť Obnoviť pri reštarte nastavená na hodnotu False)",
-          "location_name": "Názov miesta (iba atribút; zvyčajne užitočné iba vtedy, ak je možnosť Obnoviť pri reštarte nastavená na hodnotu False)",
-          "gps_accuracy": "Presnosť GPS (zvyčajne užitočné iba vtedy, ak je možnosť Obnoviť pri reštarte nastavená na hodnotu False)",
-          "battery_level": "Úroveň nabitia batérie (zvyčajne užitočné iba vtedy, ak je možnosť Obnoviť pri reštarte nastavená na hodnotu False)",
-          "attributes": "Atribúty (zvyčajne užitočné iba vtedy, ak je možnosť Obnoviť pri reštarte nastavená na hodnotu False)",
-          "restore": "Obnoviť pri reštarte",
-          "force_update": "Vynútiť aktualizáciu",
-          "exclude_from_recorder": "Vylúčiť zo záznamu"
+          "latitude": "Zemepisná šírka",
+          "longitude": "Zemepisná dĺžka",
+          "location_name": "Názov miesta (voliteľný)",
+          "gps_accuracy": "Presnosť GPS",
+          "battery_level": "Úroveň batérie",
+          "attributes": "Počiatočné atribúty",
+          "device_id": "Zariadenie",
+          "clear_device_id": "Zrušiť prepojenie so zariadením",
+          "restore": "Obnoviť posledný stav pri reštarte",
+          "force_update": "Zaznamenať aj nezmenené hodnoty",
+          "exclude_from_recorder": "Neukladať atribúty do histórie"
         },
-        "description": "**Aktualizácia nástroja na sledovanie zariadenia (GPS):&nbsp;{disp_name}**\nPozri [Configuration Options]({component_config_url}) na GitHube pre detaily"
+        "description": "**{disp_name}**\nTieto hodnoty sa použijú pri prvom spustení a pri reštarte bez obnovenia posledného stavu. [Návod]({component_config_url})",
+        "data_description": {
+          "location_name": "Slúži iba na zobrazenie. Stav určujú súradnice GPS alebo ručne nastavené zóny.",
+          "restore": "Vypnite túto možnosť, ak chcete pri každom reštarte použiť počiatočné hodnoty."
+        }
+      },
+      "device_options": {
+        "title": "Nastavenia zariadenia",
+        "data": {
+          "name": "Názov",
+          "configuration_url": "URL konfigurácie",
+          "manufacturer": "Výrobca",
+          "hw_version": "Verzia hardvéru",
+          "model": "Model",
+          "model_id": "ID modelu",
+          "serial_number": "Sériové číslo",
+          "sw_version": "Verzia softvéru"
+        },
+        "description": "**{disp_name}**\n[Návod]({component_config_url})"
       }
     },
     "abort": {
-      "entity_not_found": "Entita premennej sa nenašla",
-      "unknown": "[%key:common::config_flow::error::unknown%]",
-      "yaml_variable": "Tu nie je možné zmeniť možnosti pre premenné vytvorené pomocou YAML.\n\nAk chcete na správu tejto premennej použiť používateľské rozhranie, budete musieť:\n1. Odstráňte ho z YAML\n2. Reštartujte domáceho asistenta\n3. Manuálne ho znova vytvorte v Home Assistant, Integrácie, + Pridať integráciu.",
-      "yaml_update_error": "Nie je možné aktualizovať premennú snímača YAML",
-      "value_changed": "Hodnota zmenená"
+      "entity_not_found": "Premenná nie je dostupná. Skontrolujte entitu a znova otvorte formulár.",
+      "unknown": "Vyskytla sa neočakávaná chyba.",
+      "yaml_variable": "Táto premenná je spravovaná cez YAML. Upravte konfiguráciu a znova načítajte integráciu.",
+      "yaml_update_error": "Snímač definovaný v YAML sa nepodarilo aktualizovať.",
+      "value_changed": "Premenná bola aktualizovaná."
     },
     "error": {
-      "invalid_value_type": "Zadaná hodnota nie je kompatibilná s vybratou triedou zariadenia: {device_class}. Očakávané {value_type}.",
-      "unknown": "Neočekávaná chyba"
+      "invalid_value_type": "Skontrolujte formát hodnoty. Pre teplotu zadajte číslo, napríklad 21.5.",
+      "invalid_url": "Zadajte celú URL vrátane https:// alebo http://.",
+      "unknown": "Vyskytla sa neočakávaná chyba.",
+      "invalid_attributes": "Zadajte dvojice kľúčov a hodnôt. V zoznamoch použite číselný index, napríklad `historia[0]`.",
+      "update_failed": "Premennú sa nepodarilo aktualizovať. Skontrolujte dostupnosť entity a skúste to znova.",
+      "reload_failed": "Predchádzajúce nastavenia sa obnovili. Skontrolujte denník a skúste to znova."
     }
   },
   "selector": {
     "boolean_options": {
       "options": {
-        "true": "true",
-        "false": "false"
+        "None": "Neznámy",
+        "true": "Zapnuté",
+        "false": "Vypnuté"
+      }
+    },
+    "sensor_device_class": {
+      "options": {
+        "None": "Bez triedy zariadenia",
+        "absolute_humidity": "Absolútna vlhkosť",
+        "apparent_power": "Zdanlivý výkon",
+        "aqi": "Index kvality ovzdušia (AQI)",
+        "area": "Plocha",
+        "atmospheric_pressure": "Atmosférický tlak",
+        "battery": "Úroveň batérie",
+        "blood_glucose_concentration": "Hladina glukózy v krvi",
+        "carbon_dioxide": "Oxid uhličitý (CO₂)",
+        "carbon_monoxide": "Oxid uhoľnatý (CO)",
+        "conductivity": "Vodivosť",
+        "current": "Elektrický prúd",
+        "data_rate": "Rýchlosť prenosu dát",
+        "data_size": "Veľkosť dát",
+        "date": "Dátum",
+        "distance": "Vzdialenosť",
+        "duration": "Trvanie",
+        "energy": "Energia",
+        "energy_distance": "Energia na vzdialenosť",
+        "energy_storage": "Uložená energia",
+        "frequency": "Frekvencia",
+        "gas": "Spotreba plynu",
+        "humidity": "Vlhkosť vzduchu",
+        "illuminance": "Osvetlenosť",
+        "irradiance": "Intenzita žiarenia",
+        "moisture": "Vlhkosť",
+        "monetary": "Peňažná suma",
+        "nitrogen_dioxide": "Oxid dusičitý (NO₂)",
+        "nitrogen_monoxide": "Oxid dusnatý (NO)",
+        "nitrous_oxide": "Oxid dusný (N₂O)",
+        "ozone": "Ozón",
+        "ph": "Hodnota pH",
+        "pm1": "Prachové častice (PM1)",
+        "pm10": "Prachové častice (PM10)",
+        "pm25": "Prachové častice (PM2,5)",
+        "pm4": "Prachové častice (PM4)",
+        "power": "Výkon",
+        "power_factor": "Účinník",
+        "precipitation": "Zrážky",
+        "precipitation_intensity": "Intenzita zrážok",
+        "pressure": "Tlak",
+        "radon": "Radón",
+        "reactive_energy": "Jalová energia",
+        "reactive_power": "Jalový výkon",
+        "signal_strength": "Sila signálu",
+        "sound_pressure": "Akustický tlak",
+        "speed": "Rýchlosť",
+        "sulphur_dioxide": "Oxid siričitý (SO₂)",
+        "temperature": "Teplota",
+        "temperature_delta": "Rozdiel teplôt",
+        "timestamp": "Časová pečiatka",
+        "uptime": "Čas prevádzky",
+        "volatile_organic_compounds": "Prchavé organické látky (VOC)",
+        "volatile_organic_compounds_parts": "Koncentrácia VOC (ppm alebo ppb)",
+        "voltage": "Napätie",
+        "volume": "Objem",
+        "volume_flow_rate": "Objemový prietok",
+        "volume_storage": "Uložený objem",
+        "water": "Spotreba vody",
+        "weight": "Hmotnosť",
+        "wind_direction": "Smer vetra",
+        "wind_speed": "Rýchlosť vetra"
+      }
+    },
+    "binary_sensor_device_class": {
+      "options": {
+        "None": "Bez triedy zariadenia",
+        "battery": "Slabá batéria",
+        "battery_charging": "Nabíjanie batérie",
+        "carbon_monoxide": "Oxid uhoľnatý",
+        "cold": "Chlad",
+        "connectivity": "Pripojenie",
+        "door": "Dvere",
+        "garage_door": "Garážová brána",
+        "gas": "Plyn",
+        "glass_break": "Rozbitie skla",
+        "heat": "Teplo",
+        "light": "Svetlo",
+        "lock": "Zámok",
+        "moisture": "Vlhkosť",
+        "motion": "Pohyb",
+        "moving": "V pohybe",
+        "occupancy": "Obsadenosť",
+        "opening": "Otvorenie",
+        "plug": "Zástrčka",
+        "power": "Napájanie",
+        "presence": "Prítomnosť",
+        "problem": "Problém",
+        "running": "V prevádzke",
+        "safety": "Bezpečnosť",
+        "smoke": "Dym",
+        "sound": "Zvuk",
+        "tamper": "Manipulácia",
+        "update": "Dostupná aktualizácia",
+        "vibration": "Vibrácie",
+        "window": "Okno"
+      }
+    },
+    "state_class": {
+      "options": {
+        "None": "Bez triedy stavu",
+        "measurement": "Meranie",
+        "measurement_angle": "Meranie uhla",
+        "total": "Celková hodnota",
+        "total_increasing": "Rastúca celková hodnota"
+      }
+    },
+    "unit": {
+      "options": {
+        "None": "Bez jednotky"
       }
     }
   }

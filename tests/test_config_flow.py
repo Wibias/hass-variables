@@ -1,11 +1,15 @@
 """Integration tests for the Variable config flow."""
 
 import datetime
+import json
+from pathlib import Path
+import re
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from homeassistant import config_entries
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
+from homeassistant.components.device_tracker import const as tracker_const
 from homeassistant.components.device_tracker.const import ATTR_LOCATION_NAME
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.components.sensor.const import CONF_STATE_CLASS
@@ -22,13 +26,16 @@ from homeassistant.const import (
     CONF_UNIT_OF_MEASUREMENT,
     MATCH_ALL,
     STATE_NOT_HOME,
+    STATE_UNAVAILABLE,
     Platform,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, entity_registry as er, selector
 from homeassistant.setup import async_setup_component
 import pytest
+import yaml
 
 from custom_components.variable.config_flow import VariableConfigFlow
 from custom_components.variable.const import (
@@ -49,6 +56,87 @@ from custom_components.variable.const import (
 )
 from custom_components.variable.device import _get_device_for_entry
 from tests.types import ConfigEntryFactory
+
+
+@pytest.mark.parametrize("language", ["de", "sk"])
+def test_flow_translations_match_english(language: str) -> None:
+    """Keep translated forms and template placeholders aligned with English.
+
+    Args:
+        language (str): Integration translation to check.
+    """
+    folder = Path(__file__).parents[1] / "custom_components" / DOMAIN / "translations"
+    english = json.loads((folder / "en.json").read_text(encoding="utf-8"))
+    translated = json.loads((folder / f"{language}.json").read_text(encoding="utf-8"))
+
+    def check_keys(reference: dict[str, Any], localized: dict[str, Any]) -> None:
+        """Compare a translation section recursively.
+
+        Args:
+            reference (dict[str, Any]): English labels for this section.
+            localized (dict[str, Any]): Translated labels for the same section.
+        """
+        assert reference.keys() == localized.keys()
+        for key, value in reference.items():
+            label = localized[key]
+            if isinstance(value, dict):
+                check_keys(value, label)
+            else:
+                assert isinstance(label, str) and label.strip()
+                assert "{}" not in label.replace("'{}'", "")
+                assert sorted(re.findall(r"{\w+}", label)) == sorted(re.findall(r"{\w+}", value))
+
+    for section in ("config", "options", "selector"):
+        check_keys(english[section], translated[section])
+    assert translated["selector"]["boolean_options"]["options"].keys() == {"None", "true", "false"}
+    selectors = translated["selector"]
+    assert selectors["sensor_device_class"]["options"]["temperature"]
+    assert selectors["binary_sensor_device_class"]["options"]["window"]
+    for key in ("sensor_device_class", "binary_sensor_device_class", "state_class", "unit"):
+        assert selectors[key]["options"]["None"] != "None"
+
+
+def test_action_selectors_and_translated_fields() -> None:
+    """Validate action selectors with the installed Core and keep German fields aligned."""
+    folder = Path(__file__).parents[1] / "custom_components" / DOMAIN
+    actions = yaml.safe_load((folder / "services.yaml").read_text(encoding="utf-8"))
+    labels = json.loads((folder / "translations/de.json").read_text(encoding="utf-8"))["services"]
+    assert actions.keys() == labels.keys()
+    for name, action in actions.items():
+        fields = action["fields"]
+        assert fields.keys() == labels[name]["fields"].keys()
+        for field in fields.values():
+            selector.selector(field["selector"])
+        if name in {
+            "update_sensor",
+            "update_binary_sensor",
+            "toggle_binary_sensor",
+            "update_device_tracker",
+        }:
+            remove = selector.selector(fields["remove_attributes"]["selector"])
+            assert isinstance(remove, selector.TextSelector)
+            assert remove(["last_error", "temporary"]) == ["last_error", "temporary"]
+    zones = selector.selector(actions["update_device_tracker"]["fields"]["in_zones"]["selector"])
+    assert isinstance(zones, selector.EntitySelector)
+    assert zones(["zone.home", "zone.work"]) == ["zone.home", "zone.work"]
+
+
+def _suggestions(result: config_entries.ConfigFlowResult) -> dict[str, Any]:
+    """Collect values shown as editable suggestions to the user.
+
+    Args:
+        result (config_entries.ConfigFlowResult): Form returned by the flow.
+
+    Returns:
+        dict[str, Any]: Suggested values keyed by form field.
+    """
+    schema = result["data_schema"]
+    assert schema is not None
+    return {
+        key.schema: key.description["suggested_value"]
+        for key in schema.schema
+        if key.description and "suggested_value" in key.description
+    }
 
 
 async def _start_sensor_flow(
@@ -312,6 +400,61 @@ async def test_typed_sensor_flow_matrix(
     assert registry_entry is not None
     assert registry_entry.config_entry_id == result["result"].entry_id
 
+    # Reopen the stored settings without changing class, value or native unit.
+    options = hass.config_entries.options
+    result = await options.async_init(result["result"].entry_id)
+    result = await options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "sensor_options"}
+    )
+    result = await options.async_configure(result["flow_id"], user_input={})
+    schema = result["data_schema"]
+    assert schema is not None
+    defaults = {**schema({}), **_suggestions(result)}
+    for key, value in page_2_input.items():
+        assert defaults[key] == value
+    result = await options.async_configure(result["flow_id"], user_input=defaults)
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    reloaded = hass.states.get(entity_id)
+    assert reloaded is not None
+    assert reloaded.state == expected_state
+    assert {key: reloaded.attributes[key] for key in expected_attributes} == expected_attributes
+
+
+async def test_sensor_preserves_id_and_name_matching_selector_sentinel(
+    hass: HomeAssistant,
+) -> None:
+    """Keep legitimate text when the device class selector is unset.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the flow.
+    """
+    result = await _start_sensor_flow(
+        hass, {CONF_VARIABLE_ID: "none", CONF_NAME: "None", CONF_DEVICE_CLASS: "None"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], user_input={CONF_VALUE: "ready"}
+    )
+    await hass.async_block_till_done()
+    entry = result["result"]
+    assert entry.data[CONF_VARIABLE_ID] == "none"
+    assert entry.data[CONF_NAME] == "None"
+    assert CONF_DEVICE_CLASS not in entry.data
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "sensor_options"}
+    )
+    result = await options.async_configure(result["flow_id"], user_input={})
+    result = await options.async_configure(result["flow_id"], user_input={})
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.data[CONF_VARIABLE_ID] == "none"
+    assert entry.data[CONF_NAME] == "None"
+    state = hass.states.get("sensor.none")
+    assert state is not None
+    assert state.state == "ready"
+
 
 @pytest.mark.parametrize(
     ("variable_id", "device_class", "invalid_value", "raises_invalid_data"),
@@ -372,10 +515,14 @@ async def test_typed_sensor_flow_rejects_incompatible_values(
         result = await hass.config_entries.flow.async_configure(flow_id)
         assert result["errors"] == {}
     else:
-        result = await hass.config_entries.flow.async_configure(
-            flow_id, user_input={CONF_VALUE: invalid_value}
-        )
-        assert result["errors"] == {"base": "invalid_value_type"}
+        submitted = {
+            CONF_VALUE: invalid_value,
+            CONF_UNIT_OF_MEASUREMENT: "°C",
+            CONF_ATTRIBUTES: {"source": "kitchen"},
+        }
+        result = await hass.config_entries.flow.async_configure(flow_id, user_input=dict(submitted))
+        assert result["errors"] == {CONF_VALUE: "invalid_value_type"}
+        assert _suggestions(result) == submitted
 
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "sensor_page_2"
@@ -678,7 +825,6 @@ async def test_options_flow_changes_loaded_sensor_value(
         result["flow_id"],
         user_input={CONF_VALUE: "24.25", "attributes": {"source": "options"}},
     )
-    await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "value_changed"
@@ -719,11 +865,115 @@ async def test_options_flow_rejects_invalid_typed_sensor_value(
 
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "change_sensor_value"
-    assert result["errors"] == {"base": "invalid_value_type"}
+    assert result["errors"] == {CONF_VALUE: "invalid_value_type"}
+    assert _suggestions(result)[CONF_VALUE] == "not-a-number"
+    assert _suggestions(result)[CONF_ATTRIBUTES] == {"source": "bad"}
     state = hass.states.get("sensor.office_temperature")
     assert state is not None
     assert state.state == original_value
     assert state.attributes["source"] == "test"
+
+
+@pytest.mark.parametrize(
+    ("platform", "values"),
+    [
+        (Platform.SENSOR, {CONF_VALUE: "26"}),
+        (Platform.BINARY_SENSOR, {CONF_VALUE: "true"}),
+        (Platform.DEVICE_TRACKER, {ATTR_LATITUDE: 1.0, ATTR_LONGITUDE: 0.0}),
+    ],
+)
+async def test_live_update_waits_and_preserves_input_on_failure(
+    hass: HomeAssistant,
+    config_entry_factory: ConfigEntryFactory,
+    platform: Platform,
+    values: dict[str, Any],
+) -> None:
+    """Keep edits on action failure and confirm only after a successful retry.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the options flow.
+        config_entry_factory (ConfigEntryFactory): Factory for loaded variables.
+        platform (Platform): Variable entity type.
+        values (dict[str, Any]): Valid state fields for this platform.
+    """
+    entity_id = f"{platform}.retry"
+    entry = config_entry_factory(
+        {
+            CONF_ENTITY_PLATFORM: platform,
+            CONF_VARIABLE_ID: "retry",
+            CONF_YAML_VARIABLE: False,
+            CONF_ICON: "mdi:home",
+            CONF_ATTRIBUTES: {"note": "old"},
+            ATTR_LATITUDE: 51.0,
+            ATTR_LONGITUDE: 13.0,
+        }
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    step = f"change_{platform}_value"
+    result = await options.async_configure(result["flow_id"], {"next_step_id": step})
+    assert result["type"] is FlowResultType.FORM
+    flow_id = result["flow_id"]
+    assert _suggestions(result)[CONF_ATTRIBUTES] == {"note": "old"}
+    changes = {**values, CONF_ATTRIBUTES: {"note": "new"}}
+    with patch.object(
+        type(hass.services), "async_call", side_effect=HomeAssistantError("entity busy")
+    ) as action:
+        result = await options.async_configure(flow_id, dict(changes))
+    assert action.await_args is not None
+    assert action.await_args.kwargs["blocking"] is True
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == step
+    assert result["errors"] == {"base": "update_failed"}
+    suggestions = _suggestions(result)
+    assert {key: suggestions[key] for key in changes} == changes
+
+    result = await options.async_configure(flow_id, dict(changes))
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "value_changed"
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.attributes["note"] == "new"
+    assert state.attributes[CONF_ICON] == "mdi:home"
+
+
+@pytest.mark.parametrize("attributes", [["not a mapping"], {"items[bad]": 1}, {"[1]": 2}])
+async def test_live_update_rejects_bad_attributes(
+    hass: HomeAssistant, sensor_entry: ConfigEntry, attributes: object
+) -> None:
+    """Reject the entire form when an attribute batch could not be applied.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the options flow.
+        sensor_entry (ConfigEntry): Sensor with attributes to preserve.
+        attributes (object): Invalid object entered into the YAML editor.
+    """
+    assert await hass.config_entries.async_setup(sensor_entry.entry_id)
+    await hass.async_block_till_done()
+    before = hass.states.get("sensor.office_temperature")
+    options = hass.config_entries.options
+    result = await options.async_init(sensor_entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], {"next_step_id": "change_sensor_value"}
+    )
+    result = await options.async_configure(
+        result["flow_id"], {CONF_VALUE: "22", CONF_ATTRIBUTES: attributes}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_ATTRIBUTES: "invalid_attributes"}
+    assert _suggestions(result)[CONF_VALUE] == "22"
+    assert hass.states.get("sensor.office_temperature") is before
+
+    result = await options.async_configure(
+        result["flow_id"], {CONF_VALUE: "22", CONF_ATTRIBUTES: {}}
+    )
+    assert result["reason"] == "value_changed"
+    state = hass.states.get("sensor.office_temperature")
+    assert state is not None
+    assert state.state == "22"
+    assert "source" not in state.attributes
 
 
 @pytest.mark.parametrize(
@@ -793,6 +1043,7 @@ async def test_options_flow_change_sensor_value_applies_timezone_offset(
     assert state.attributes["source"] == "options"
 
 
+@pytest.mark.parametrize("unavailable", [False, True])
 @pytest.mark.parametrize(
     ("entry_data", "entity_id", "step_id", "user_input"),
     [
@@ -843,6 +1094,7 @@ async def test_change_value_submission_aborts_when_runtime_entity_disappears(
     entity_id: str,
     step_id: str,
     user_input: dict[str, Any],
+    unavailable: bool,
 ) -> None:
     """Abort submitted value changes when the runtime entity has disappeared.
 
@@ -853,6 +1105,7 @@ async def test_change_value_submission_aborts_when_runtime_entity_disappears(
         entity_id (str): Runtime entity to remove before submission.
         step_id (str): Platform-specific change-value options step.
         user_input (dict[str, Any]): Platform-specific submitted value data.
+        unavailable (bool): Keep an unavailable state instead of removing the entity.
     """
     entry = config_entry_factory(entry_data)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -864,7 +1117,10 @@ async def test_change_value_submission_aborts_when_runtime_entity_disappears(
     )
     assert result["type"] is FlowResultType.FORM
 
-    hass.states.async_remove(entity_id)
+    if unavailable:
+        hass.states.async_set(entity_id, STATE_UNAVAILABLE)
+    else:
+        hass.states.async_remove(entity_id)
     with patch.object(type(hass.services), "async_call", new_callable=AsyncMock) as async_call:
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], user_input=user_input
@@ -873,6 +1129,42 @@ async def test_change_value_submission_aborts_when_runtime_entity_disappears(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "entity_not_found"
     async_call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", [False, HomeAssistantError("reload rejected")])
+async def test_failed_options_reload_keeps_configuration(
+    hass: HomeAssistant, sensor_entry: ConfigEntry, failure: bool | HomeAssistantError
+) -> None:
+    """Keep accepted settings and allow a retry when Home Assistant rejects a reload.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the sensor.
+        sensor_entry (ConfigEntry): Sensor with accepted settings.
+        failure (bool | HomeAssistantError): Simulated first reload outcome.
+    """
+    assert await hass.config_entries.async_setup(sensor_entry.entry_id)
+    await hass.async_block_till_done()
+    original = dict(sensor_entry.data)
+    options = hass.config_entries.options
+    result = await options.async_init(sensor_entry.entry_id)
+    result = await options.async_configure(result["flow_id"], {"next_step_id": "sensor_options"})
+    result = await options.async_configure(
+        result["flow_id"], {CONF_DEVICE_CLASS: "None", CONF_RESTORE: False}
+    )
+    assert _suggestions(result)[CONF_ATTRIBUTES] == {"source": "test"}
+    with patch.object(
+        hass.config_entries, "async_reload", side_effect=[failure, True]
+    ) as reload_entry:
+        result = await options.async_configure(result["flow_id"], {CONF_VALUE: "23"})
+        await hass.async_block_till_done()
+    assert reload_entry.await_count == 2
+    assert dict(sensor_entry.data) == original
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "reload_failed"}
+    assert _suggestions(result)[CONF_VALUE] == "23"
+    result = await options.async_configure(result["flow_id"], {CONF_VALUE: "23"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert sensor_entry.data[CONF_VALUE] == "23"
 
 
 async def test_sensor_options_flow_updates_entry_and_live_entity(
@@ -885,8 +1177,12 @@ async def test_sensor_options_flow_updates_entry_and_live_entity(
         hass (HomeAssistant): Home Assistant instance that hosts the integration.
         sensor_entry (ConfigEntry): Loaded sensor config entry to update.
     """
-    assert await hass.config_entries.async_setup(sensor_entry.entry_id)
-    await hass.async_block_till_done()
+    with patch.object(
+        hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
+    ) as startup_reload:
+        assert await hass.config_entries.async_setup(sensor_entry.entry_id)
+        await hass.async_block_till_done()
+    startup_reload.assert_not_awaited()
 
     result = await hass.config_entries.options.async_init(sensor_entry.entry_id)
     result = await hass.config_entries.options.async_configure(
@@ -906,14 +1202,18 @@ async def test_sensor_options_flow_updates_entry_and_live_entity(
     )
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "sensor_options_page_2"
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        user_input={
-            CONF_VALUE: "26.5",
-            CONF_ATTRIBUTES: {"source": "sensor-options"},
-        },
-    )
-    await hass.async_block_till_done()
+    with patch.object(
+        hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
+    ) as settings_reload:
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            user_input={
+                CONF_VALUE: "26.5",
+                CONF_ATTRIBUTES: {"source": "sensor-options"},
+            },
+        )
+        await hass.async_block_till_done()
+    settings_reload.assert_awaited_once_with(sensor_entry.entry_id)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert sensor_entry.data[CONF_VALUE] == "26.5"
@@ -1187,6 +1487,42 @@ async def test_binary_sensor_options_flow_changes_live_entity(
     assert state.attributes["source"] == "binary-options"
 
 
+async def test_tracker_hides_only_core_tracking_type(
+    hass: HomeAssistant, config_entry_factory: ConfigEntryFactory
+) -> None:
+    """Preserve a custom tracking_type on Core versions without this capability.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the tracker.
+        config_entry_factory (ConfigEntryFactory): Factory that creates the tracker.
+    """
+    attributes = {"source": "lab"}
+    if not hasattr(tracker_const, "ATTR_TRACKING_TYPE"):
+        attributes["tracking_type"] = "custom"
+    entry = config_entry_factory(
+        {
+            CONF_ENTITY_PLATFORM: Platform.DEVICE_TRACKER,
+            CONF_VARIABLE_ID: "capability_tracker",
+            CONF_RESTORE: True,
+            ATTR_LATITUDE: 40.0,
+            ATTR_LONGITUDE: -75.0,
+            CONF_ATTRIBUTES: attributes,
+        }
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get("device_tracker.capability_tracker")
+    assert state is not None
+    assert state.attributes["tracking_type"] == attributes.get("tracking_type", "position")
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "change_device_tracker_value"}
+    )
+    assert _suggestions(result)[CONF_ATTRIBUTES] == attributes
+
+
 async def test_device_tracker_options_flow_changes_live_entity(
     hass: HomeAssistant,
     config_entry_factory: ConfigEntryFactory,
@@ -1243,6 +1579,52 @@ async def test_device_tracker_options_flow_changes_live_entity(
     assert state.attributes["source"] == "tracker-options"
 
 
+async def test_live_sensor_suggests_native_value_and_unit(
+    hass: HomeAssistant, config_entry_factory: ConfigEntryFactory
+) -> None:
+    """Keep the original temperature when the display unit differs from the native unit.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the options flow.
+        config_entry_factory (ConfigEntryFactory): Factory that creates a temperature entry.
+    """
+    entry = config_entry_factory(
+        {
+            CONF_ENTITY_PLATFORM: Platform.SENSOR,
+            CONF_VARIABLE_ID: "native_temperature",
+            CONF_YAML_VARIABLE: False,
+            CONF_DEVICE_CLASS: SensorDeviceClass.TEMPERATURE,
+            CONF_VALUE_TYPE: "number",
+            CONF_VALUE: 68,
+            CONF_UNIT_OF_MEASUREMENT: "°F",
+        }
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    er.async_get(hass).async_update_entity_options(
+        "sensor.native_temperature", Platform.SENSOR, {CONF_UNIT_OF_MEASUREMENT: "°C"}
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get("sensor.native_temperature")
+    assert state is not None
+    assert float(state.state) == 20
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "change_sensor_value"}
+    )
+    assert _suggestions(result)[CONF_VALUE] == "68"
+    assert "°F" in str(result["description_placeholders"])
+    result = await options.async_configure(
+        result["flow_id"], user_input={CONF_ATTRIBUTES: {"keep": True}}
+    )
+    assert result["reason"] == "value_changed"
+    state = hass.states.get("sensor.native_temperature")
+    assert state is not None
+    assert float(state.state) == 20
+    assert state.attributes["keep"] is True
+
+
 async def test_device_tracker_options_flow_sets_in_zones_state(
     hass: HomeAssistant,
     config_entry_factory: ConfigEntryFactory,
@@ -1272,14 +1654,32 @@ async def test_device_tracker_options_flow_sets_in_zones_state(
             CONF_VARIABLE_ID: "options_zone_tracker",
             CONF_NAME: "Options Zone Tracker",
             CONF_YAML_VARIABLE: False,
-            ATTR_LATITUDE: 40.0,
-            ATTR_LONGITUDE: -75.0,
+            ATTR_LATITUDE: 41.5,
+            ATTR_LONGITUDE: -74.5,
             "restore": False,
             "force_update": False,
         }
     )
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
+
+    # A zone derived from the initial coordinates must not pin later GPS fixes.
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.attributes[ATTR_IN_ZONES] == [zone_id]
+    options = hass.config_entries.options
+    result = await options.async_init(entry.entry_id)
+    result = await options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "change_device_tracker_value"}
+    )
+    assert ATTR_IN_ZONES not in _suggestions(result)
+    result = await options.async_configure(
+        result["flow_id"], user_input={ATTR_LATITUDE: 40.0, ATTR_LONGITUDE: -75.0}
+    )
+    assert result["reason"] == "value_changed"
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == STATE_NOT_HOME
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(
@@ -1483,6 +1883,13 @@ async def test_device_options_flow_updates_registry_metadata(
     schema = result["data_schema"]
     assert schema is not None
     assert schema({}) == original_metadata
+    with patch("custom_components.variable.config_flow.update_device", return_value=False):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input=dict(updated_metadata)
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "update_failed"}
+    assert {key: entry.data[key] for key in original_metadata} == original_metadata
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], user_input=dict(updated_metadata)
     )
@@ -1490,6 +1897,8 @@ async def test_device_options_flow_updates_registry_metadata(
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert {key: entry.data[key] for key in updated_metadata} == updated_metadata
+    assert not entry.options
+    assert hass.data[DOMAIN][entry.entry_id] == entry.data
     device = _get_device_for_entry(registry, entry)
     assert device is not None
     assert device.id == original_device.id

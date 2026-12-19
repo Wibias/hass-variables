@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import datetime
 import logging
 import re
 from typing import Any
 
 from homeassistant.components import binary_sensor, sensor
-from homeassistant.components.device_tracker.const import ATTR_LOCATION_NAME
+from homeassistant.components.device_tracker import TrackerEntity
+from homeassistant.components.device_tracker.const import ATTR_LOCATION_NAME, ATTR_SOURCE_TYPE
 from homeassistant.components.sensor.const import DEVICE_CLASS_UNITS
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import (
@@ -25,10 +27,18 @@ from homeassistant.const import (
     CONF_UNIT_OF_MEASUREMENT,
     STATE_OFF,
     STATE_ON,
+    STATE_UNAVAILABLE,
     Platform,
 )
 from homeassistant.core import HomeAssistant, State, callback
-from homeassistant.helpers import config_validation as cv, entity_registry, selector
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import (
+    config_validation as cv,
+    entity_platform,
+    entity_registry,
+    selector,
+)
+from homeassistant.helpers.entity import Entity
 import homeassistant.util.dt as dt_util
 from iso4217 import Currency
 import voluptuous as vol
@@ -71,7 +81,7 @@ from .const import (
     SERVICE_UPDATE_SENSOR,
 )
 from .device import update_device
-from .helpers import value_to_type
+from .helpers import async_update_variable_entry, is_valid_attribute_path, value_to_type
 
 
 def _normalize_sensor_device_class(
@@ -133,6 +143,157 @@ def _sensor_unit_options(
     ]
 
 
+def _sensor_data(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Discard unset fields while preserving IDs and names that happen to be 'None'.
+
+    Args:
+        data (Mapping[str, Any]): Sensor settings from either configuration flow.
+
+    Returns:
+        dict[str, Any]: Settings ready to persist.
+    """
+    optional = (CONF_DEVICE_CLASS, sensor.CONF_STATE_CLASS, CONF_UNIT_OF_MEASUREMENT, CONF_VALUE)
+    return {
+        key: value
+        for key, value in data.items()
+        if value is not None
+        and not (key in optional and isinstance(value, str) and value.lower() == "none")
+    }
+
+
+def _sensor_details_schema(
+    hass: HomeAssistant,
+    settings: dict[str, Any],
+    previous: Mapping[str, Any] | None = None,
+) -> vol.Schema:
+    """Build matching initial-value fields for creating and editing a sensor.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance providing the local time zone.
+        settings (dict[str, Any]): First-page input to update with the inferred value type.
+        previous (Mapping[str, Any] | None): Saved settings when editing a sensor.
+
+    Returns:
+        vol.Schema: Compatible value, state class and unit fields.
+    """
+    device_class = _normalize_sensor_device_class(settings.get(CONF_DEVICE_CLASS))
+    defaults: Mapping[str, Any] = {}
+    if previous and _normalize_sensor_device_class(previous.get(CONF_DEVICE_CLASS)) == device_class:
+        defaults = previous
+    value = defaults.get(CONF_VALUE)
+    initial = str(value) if value is not None else vol.UNDEFINED
+    fields: dict[vol.Optional, Any] = {}
+    if device_class == sensor.SensorDeviceClass.TIMESTAMP:
+        value_type = "datetime"
+        try:
+            timestamp = value_to_type(value, value_type)
+        except ValueError:
+            # Leave invalid legacy timestamps editable instead of failing to open the form.
+            timestamp = None
+        if isinstance(timestamp, datetime.datetime):
+            initial = timestamp.strftime("%Y-%m-%d %H:%M:%S")
+            offset = timestamp.strftime("%z")
+        else:
+            initial = vol.UNDEFINED
+            offset = datetime.datetime.now(dt_util.get_time_zone(hass.config.time_zone)).strftime(
+                "%z"
+            )
+        fields[vol.Optional(CONF_VALUE, default=initial)] = selector.DateTimeSelector()
+        fields[vol.Optional(CONF_TZOFFSET, default=offset or "+0000")] = selector.TextSelector()
+    elif device_class == sensor.SensorDeviceClass.DATE:
+        value_type = "date"
+        fields[vol.Optional(CONF_VALUE, default=initial)] = selector.DateSelector()
+    else:
+        value_type = "string" if device_class is None else "number"
+        fields[vol.Optional(CONF_VALUE, default=initial)] = selector.TextSelector()
+    settings[CONF_VALUE_TYPE] = value_type
+    fields[vol.Optional(CONF_ATTRIBUTES)] = selector.ObjectSelector()
+
+    classes = (
+        list(sensor.SensorStateClass)
+        if device_class is None
+        else sorted(sensor.DEVICE_CLASS_STATE_CLASSES.get(device_class, set()), key=str)
+    )
+    state_classes = [
+        selector.SelectOptionDict(label=member.name, value=member.value) for member in classes
+    ]
+    units = _sensor_unit_options(device_class) if device_class else []
+    for key, options, translation in (
+        (sensor.CONF_STATE_CLASS, state_classes, "state_class"),
+        (CONF_UNIT_OF_MEASUREMENT, units, "unit"),
+    ):
+        if not options:
+            if previous is not None:
+                settings[key] = None
+            continue
+        default = defaults.get(key, "None") if previous is not None else vol.UNDEFINED
+        fields[vol.Optional(key, default=default)] = selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=[selector.SelectOptionDict(label="None", value="None"), *options],
+                translation_key=translation,
+                mode=selector.SelectSelectorMode.DROPDOWN,
+            )
+        )
+    return vol.Schema(fields)
+
+
+def _sensor_input(user_input: dict[str, Any], value_type: str | None) -> Any:
+    """Combine the submitted timestamp and optional time zone offset.
+
+    Args:
+        user_input (dict[str, Any]): Original form values.
+        value_type (str | None): Expected sensor value type.
+
+    Returns:
+        Any: Raw sensor input, with an offset for naive timestamp strings.
+    """
+    value = user_input.get(CONF_VALUE)
+    if value_type != "datetime" or not isinstance(value, str) or not value:
+        return value
+    if re.search(r"(?:Z|[+-]\d{2}:?\d{2})$", value):
+        return value
+    offset = str(user_input.get(CONF_TZOFFSET, "")).strip()
+    if not re.fullmatch(r"[+-]?\d{2}:?\d{2}", offset):
+        offset = "+0000"
+    elif offset[0].isdigit():
+        offset = "+" + offset
+    return value + offset
+
+
+def _check_attributes(
+    user_input: dict[str, Any] | None, errors: dict[str, str], *, live: bool = False
+) -> None:
+    """Check editor input before saving settings or dispatching a live action.
+
+    Args:
+        user_input (dict[str, Any] | None): Original form values, if submitted.
+        errors (dict[str, str]): Field errors to populate.
+        live (bool): Whether the action will interpret bracket paths.
+    """
+    if user_input is None or CONF_ATTRIBUTES not in user_input:
+        return
+    attributes = user_input[CONF_ATTRIBUTES]
+    if not isinstance(attributes, dict) or any(
+        not isinstance(key, str) or not key or (live and not is_valid_attribute_path(key))
+        for key in attributes
+    ):
+        errors[CONF_ATTRIBUTES] = "invalid_attributes"
+
+
+def _display_name(data: Mapping[str, Any]) -> str:
+    """Identify a variable without repeating its ID when it has no separate name.
+
+    Args:
+        data (Mapping[str, Any]): Configuration for the current variable.
+
+    Returns:
+        str: Display name and ID, or just the ID.
+    """
+    variable_id = str(data.get(CONF_VARIABLE_ID, ""))
+    name = data.get(CONF_NAME)
+    return f"{name} ({variable_id})" if name and name != variable_id else variable_id
+
+
 _LOGGER = logging.getLogger(__name__)
 
 COMPONENT_CONFIG_URL = "https://github.com/Wibias/hass-variables"
@@ -141,24 +302,29 @@ COMPONENT_CONFIG_URL = "https://github.com/Wibias/hass-variables"
 # translations/<lang>.json file. See here for further information:
 # https://developers.home-assistant.io/docs/config_entries_config_flow_handler/#translations
 
-SENSOR_DEVICE_CLASS_SELECT_LIST = []
-SENSOR_DEVICE_CLASS_SELECT_LIST.append(selector.SelectOptionDict(label="None", value="None"))
-SENSOR_DEVICE_CLASS_SELECT_LIST.extend(
-    selector.SelectOptionDict(
-        label=str(sensor_device_class.name), value=str(sensor_device_class.value)
+SENSOR_CLASS_SELECTOR = selector.SelectSelector(
+    selector.SelectSelectorConfig(
+        options=[
+            "None",
+            *(
+                cls.value
+                for cls in sensor.SensorDeviceClass
+                if cls != sensor.SensorDeviceClass.ENUM
+            ),
+        ],
+        translation_key="sensor_device_class",
+        mode=selector.SelectSelectorMode.DROPDOWN,
+        sort=True,
     )
-    for sensor_device_class in sensor.SensorDeviceClass
-    if sensor_device_class != sensor.SensorDeviceClass.ENUM
 )
 
-BINARY_SENSOR_DEVICE_CLASS_SELECT_LIST = []
-BINARY_SENSOR_DEVICE_CLASS_SELECT_LIST.append(selector.SelectOptionDict(label="None", value="None"))
-BINARY_SENSOR_DEVICE_CLASS_SELECT_LIST.extend(
-    selector.SelectOptionDict(
-        label=str(binary_sensor_device_class.name),
-        value=str(binary_sensor_device_class.value),
+BINARY_CLASS_SELECTOR = selector.SelectSelector(
+    selector.SelectSelectorConfig(
+        options=["None", *(cls.value for cls in binary_sensor.BinarySensorDeviceClass)],
+        translation_key="binary_sensor_device_class",
+        mode=selector.SelectSelectorMode.DROPDOWN,
+        sort=True,
     )
-    for binary_sensor_device_class in binary_sensor.BinarySensorDeviceClass
 )
 
 ADD_SENSOR_SCHEMA = vol.Schema(
@@ -168,14 +334,7 @@ ADD_SENSOR_SCHEMA = vol.Schema(
         vol.Optional(CONF_ICON, default=DEFAULT_ICON): selector.IconSelector(
             selector.IconSelectorConfig()
         ),
-        vol.Optional(CONF_DEVICE_CLASS): selector.SelectSelector(
-            selector.SelectSelectorConfig(
-                options=SENSOR_DEVICE_CLASS_SELECT_LIST,
-                multiple=False,
-                custom_value=False,
-                mode=selector.SelectSelectorMode.DROPDOWN,
-            )
-        ),
+        vol.Optional(CONF_DEVICE_CLASS): SENSOR_CLASS_SELECTOR,
         vol.Optional(CONF_DEVICE_ID): selector.DeviceSelector(selector.DeviceSelectorConfig()),
         vol.Optional(CONF_RESTORE, default=DEFAULT_RESTORE): selector.BooleanSelector(
             selector.BooleanSelectorConfig()
@@ -189,6 +348,56 @@ ADD_SENSOR_SCHEMA = vol.Schema(
     }
 )
 
+BINARY_VALUE_SELECTOR = selector.SelectSelector(
+    selector.SelectSelectorConfig(
+        options=["None", "true", "false"],
+        translation_key="boolean_options",
+        mode=selector.SelectSelectorMode.LIST,
+    )
+)
+
+TRACKER_POSITION_FIELDS = {
+    vol.Required(ATTR_LATITUDE): selector.NumberSelector(
+        selector.NumberSelectorConfig(
+            min=-90,
+            max=90,
+            step="any",
+            unit_of_measurement="°",
+            mode=selector.NumberSelectorMode.BOX,
+        )
+    ),
+    vol.Required(ATTR_LONGITUDE): selector.NumberSelector(
+        selector.NumberSelectorConfig(
+            min=-180,
+            max=180,
+            step="any",
+            unit_of_measurement="°",
+            mode=selector.NumberSelectorMode.BOX,
+        )
+    ),
+    vol.Optional(ATTR_LOCATION_NAME): cv.string,
+}
+TRACKER_DETAIL_FIELDS = {
+    vol.Optional(ATTR_GPS_ACCURACY): selector.NumberSelector(
+        selector.NumberSelectorConfig(
+            min=0,
+            max=1000000,
+            step=1,
+            unit_of_measurement="m",
+            mode=selector.NumberSelectorMode.BOX,
+        )
+    ),
+    vol.Optional(ATTR_BATTERY_LEVEL): selector.NumberSelector(
+        selector.NumberSelectorConfig(
+            min=0,
+            max=100,
+            step=1,
+            unit_of_measurement="%",
+            mode=selector.NumberSelectorMode.BOX,
+        )
+    ),
+}
+
 ADD_BINARY_SENSOR_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_VARIABLE_ID): cv.string,
@@ -196,24 +405,9 @@ ADD_BINARY_SENSOR_SCHEMA = vol.Schema(
         vol.Optional(CONF_ICON, default=DEFAULT_ICON): selector.IconSelector(
             selector.IconSelectorConfig()
         ),
-        vol.Optional(CONF_VALUE, default="None"): selector.SelectSelector(
-            selector.SelectSelectorConfig(
-                options=["None", "true", "false"],
-                translation_key="boolean_options",
-                multiple=False,
-                custom_value=False,
-                mode=selector.SelectSelectorMode.LIST,
-            )
-        ),
+        vol.Optional(CONF_VALUE, default="None"): BINARY_VALUE_SELECTOR,
         vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector(selector.ObjectSelectorConfig()),
-        vol.Optional(CONF_DEVICE_CLASS): selector.SelectSelector(
-            selector.SelectSelectorConfig(
-                options=BINARY_SENSOR_DEVICE_CLASS_SELECT_LIST,
-                multiple=False,
-                custom_value=False,
-                mode=selector.SelectSelectorMode.DROPDOWN,
-            )
-        ),
+        vol.Optional(CONF_DEVICE_CLASS): BINARY_CLASS_SELECTOR,
         vol.Optional(CONF_DEVICE_ID): selector.DeviceSelector(selector.DeviceSelectorConfig()),
         vol.Optional(CONF_RESTORE, default=DEFAULT_RESTORE): selector.BooleanSelector(
             selector.BooleanSelectorConfig()
@@ -234,43 +428,8 @@ ADD_DEVICE_TRACKER_SCHEMA = vol.Schema(
         vol.Optional(CONF_ICON, default=DEFAULT_ICON): selector.IconSelector(
             selector.IconSelectorConfig()
         ),
-        vol.Required(ATTR_LATITUDE, default=""): selector.NumberSelector(
-            selector.NumberSelectorConfig(
-                min=-90,
-                max=90,
-                step="any",
-                unit_of_measurement="°",
-                mode=selector.NumberSelectorMode.BOX,
-            )
-        ),
-        vol.Required(ATTR_LONGITUDE, default=""): selector.NumberSelector(
-            selector.NumberSelectorConfig(
-                min=-180,
-                max=180,
-                step="any",
-                unit_of_measurement="°",
-                mode=selector.NumberSelectorMode.BOX,
-            )
-        ),
-        vol.Optional(ATTR_LOCATION_NAME): cv.string,
-        vol.Optional(ATTR_GPS_ACCURACY): selector.NumberSelector(
-            selector.NumberSelectorConfig(
-                min=0,
-                max=1000000,
-                step=1,
-                unit_of_measurement="m",
-                mode=selector.NumberSelectorMode.BOX,
-            )
-        ),
-        vol.Optional(ATTR_BATTERY_LEVEL): selector.NumberSelector(
-            selector.NumberSelectorConfig(
-                min=0,
-                max=100,
-                step=1,
-                unit_of_measurement="%",
-                mode=selector.NumberSelectorMode.BOX,
-            )
-        ),
+        **TRACKER_POSITION_FIELDS,
+        **TRACKER_DETAIL_FIELDS,
         vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector(selector.ObjectSelectorConfig()),
         vol.Optional(CONF_DEVICE_ID): selector.DeviceSelector(selector.DeviceSelectorConfig()),
         vol.Optional(CONF_RESTORE, default=DEFAULT_RESTORE): selector.BooleanSelector(
@@ -394,20 +553,9 @@ class VariableConfigFlow(ConfigFlow, domain=DOMAIN):
                 self.add_sensor_input.update({CONF_VALUE_TYPE: yaml_value_type})
             # normalize user_input to dict to make .get/.update safe for type checkers
             user_input = user_input or {}
-            val: Any = user_input.get(CONF_VALUE)
-            if (
-                val is not None
-                and isinstance(val, str)
-                and self.add_sensor_input.get(CONF_VALUE_TYPE) == "datetime"
-            ):
-                if (
-                    user_input.get(CONF_TZOFFSET) is not None
-                    and re.match(r"^[+-]?\d\d\:?\d\d\s*$", str(user_input.get(CONF_TZOFFSET)))
-                    is not None
-                ):
-                    val = val + str(user_input.get(CONF_TZOFFSET))
-                else:
-                    val += "+0000"
+            if not self.add_sensor_input.get(CONF_YAML_VARIABLE):
+                _check_attributes(user_input, errors)
+            val = _sensor_input(user_input, self.add_sensor_input.get(CONF_VALUE_TYPE))
             _LOGGER.debug("[New Sensor Page 2] val: %s", val)
             try:
                 newval = value_to_type(
@@ -415,7 +563,7 @@ class VariableConfigFlow(ConfigFlow, domain=DOMAIN):
                     self.add_sensor_input.get(CONF_VALUE_TYPE),
                 )
             except ValueError:
-                errors["base"] = "invalid_value_type"
+                errors[CONF_VALUE] = "invalid_value_type"
                 if self.add_sensor_input.get(CONF_YAML_VARIABLE) is True:
                     _LOGGER.error(
                         "The value is incompatible with the selected device class; "
@@ -424,34 +572,21 @@ class VariableConfigFlow(ConfigFlow, domain=DOMAIN):
                     self.add_sensor_input[CONF_VALUE] = None
                     user_input.update({CONF_VALUE: None})
             else:
-                user_input.update({CONF_VALUE: newval})
+                if not errors:
+                    user_input.update({CONF_VALUE: newval})
 
             if not errors or self.add_sensor_input.get(CONF_YAML_VARIABLE) is True:
-                if self.add_sensor_input is not None and self.add_sensor_input:
-                    user_input.update(self.add_sensor_input)
-                if user_input is not None:
-                    for k, v in list(user_input.items()):
-                        if v is None or (isinstance(v, str) and v.lower() == "none"):
-                            user_input.pop(k, None)
-                _LOGGER.debug("[New Sensor Page 2] Final user_input: %s", user_input)
-                info = await validate_sensor_input(self.hass, user_input)
-                return self.async_create_entry(title=info.get("title", ""), data=user_input)
+                data = _sensor_data({**user_input, **self.add_sensor_input})
+                info = await validate_sensor_input(self.hass, data)
+                return self.async_create_entry(title=info.get("title", ""), data=data)
 
         sensor_page_2_schema = self.build_add_sensor_page_2()
 
-        if self.add_sensor_input.get(CONF_NAME) is None or self.add_sensor_input.get(
-            CONF_NAME
-        ) == self.add_sensor_input.get(CONF_VARIABLE_ID):
-            disp_name = self.add_sensor_input.get(CONF_VARIABLE_ID)
-        else:
-            disp_name = (
-                f"{self.add_sensor_input.get(CONF_NAME)} "
-                f"({self.add_sensor_input.get(CONF_VARIABLE_ID)})"
-            )
+        disp_name = _display_name(self.add_sensor_input)
         # Show the form again, including any errors found with the input.
         return self.async_show_form(
             step_id="sensor_page_2",
-            data_schema=sensor_page_2_schema,
+            data_schema=self.add_suggested_values_to_schema(sensor_page_2_schema, user_input),
             errors=errors,
             description_placeholders={
                 "device_class": str(self.add_sensor_input.get(CONF_DEVICE_CLASS, "None")),
@@ -491,106 +626,7 @@ class VariableConfigFlow(ConfigFlow, domain=DOMAIN):
         Returns:
             vol.Schema: Schema containing the fields compatible with the selected device class.
         """
-        sensor_state_class_select_list = []
-        sensor_state_class_select_list.append(selector.SelectOptionDict(label="None", value="None"))
-        sensor_units_select_list = []
-        sensor_units_select_list.append(selector.SelectOptionDict(label="None", value="None"))
-
-        sensor_page_2_schema = vol.Schema({})
-        if (
-            self.add_sensor_input.get(CONF_DEVICE_CLASS) is not None
-            and str(self.add_sensor_input.get(CONF_DEVICE_CLASS)).lower() != "none"
-        ):
-            normalized_device_class = _normalize_sensor_device_class(
-                self.add_sensor_input.get(CONF_DEVICE_CLASS)
-            )
-
-            if normalized_device_class is None:
-                classes: set[sensor.SensorStateClass] = set()
-            else:
-                classes = sensor.DEVICE_CLASS_STATE_CLASSES.get(normalized_device_class, set())
-            sensor_state_class_select_list.extend(
-                selector.SelectOptionDict(label=str(el.name), value=str(el.value)) for el in classes
-            )
-            if normalized_device_class is not None:
-                sensor_units_select_list.extend(_sensor_unit_options(normalized_device_class))
-            if normalized_device_class == sensor.SensorDeviceClass.DATE:
-                sensor_page_2_schema = sensor_page_2_schema.extend(
-                    {vol.Optional(CONF_VALUE): selector.DateSelector(selector.DateSelectorConfig())}
-                )
-                value_type = "date"
-            elif normalized_device_class == sensor.SensorDeviceClass.TIMESTAMP:
-                default_tzoffset = datetime.datetime.now(
-                    dt_util.get_time_zone(self.hass.config.time_zone)
-                ).strftime("%z")
-                if default_tzoffset is None:
-                    default_tzoffset = "+0000"
-                _LOGGER.debug("default_tzoffset: %s", default_tzoffset)
-                sensor_page_2_schema = sensor_page_2_schema.extend(
-                    {
-                        vol.Optional(CONF_VALUE): selector.DateTimeSelector(
-                            selector.DateTimeSelectorConfig()
-                        ),
-                        vol.Optional(
-                            CONF_TZOFFSET,
-                            default=default_tzoffset,
-                        ): selector.TextSelector(selector.TextSelectorConfig()),
-                    }
-                )
-                value_type = "datetime"
-            else:
-                sensor_page_2_schema = sensor_page_2_schema.extend(
-                    {vol.Optional(CONF_VALUE): selector.TextSelector(selector.TextSelectorConfig())}
-                )
-                value_type = "number"
-        else:
-            sensor_state_class_select_list.extend(
-                selector.SelectOptionDict(label=str(el.name), value=str(el.value))
-                for el in sensor.SensorStateClass
-            )
-
-            sensor_page_2_schema = sensor_page_2_schema.extend(
-                {vol.Optional(CONF_VALUE): selector.TextSelector(selector.TextSelectorConfig())}
-            )
-            value_type = "string"
-
-        sensor_page_2_schema = sensor_page_2_schema.extend(
-            {
-                vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector(
-                    selector.ObjectSelectorConfig()
-                )
-            }
-        )
-        if len(sensor_state_class_select_list) > 1:
-            sensor_page_2_schema = sensor_page_2_schema.extend(
-                {
-                    vol.Optional(sensor.CONF_STATE_CLASS): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=sensor_state_class_select_list,
-                            multiple=False,
-                            custom_value=False,
-                            mode=selector.SelectSelectorMode.DROPDOWN,
-                        )
-                    )
-                }
-            )
-
-        if len(sensor_units_select_list) > 1:
-            sensor_page_2_schema = sensor_page_2_schema.extend(
-                {
-                    vol.Optional(CONF_UNIT_OF_MEASUREMENT): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=sensor_units_select_list,
-                            multiple=False,
-                            custom_value=False,
-                            mode=selector.SelectSelectorMode.DROPDOWN,
-                        )
-                    )
-                }
-            )
-
-        self.add_sensor_input.update({CONF_VALUE_TYPE: value_type})
-        return sensor_page_2_schema
+        return _sensor_details_schema(self.hass, self.add_sensor_input)
 
     async def async_step_add_binary_sensor(
         self,
@@ -609,7 +645,8 @@ class VariableConfigFlow(ConfigFlow, domain=DOMAIN):
             ConfigFlowResult: A created binary-sensor entry, or its configuration form.
         """
         errors = {} if errors is None else errors
-        if user_input is not None:
+        _check_attributes(user_input, errors)
+        if user_input is not None and not errors:
             user_input.update({CONF_ENTITY_PLATFORM: Platform.BINARY_SENSOR})
             user_input.update({CONF_YAML_VARIABLE: yaml_variable})
             if yaml_variable:
@@ -621,7 +658,7 @@ class VariableConfigFlow(ConfigFlow, domain=DOMAIN):
         # Show the form again, including any errors found with the input.
         return self.async_show_form(
             step_id="add_binary_sensor",
-            data_schema=ADD_BINARY_SENSOR_SCHEMA,
+            data_schema=self.add_suggested_values_to_schema(ADD_BINARY_SENSOR_SCHEMA, user_input),
             errors=errors,
             description_placeholders={
                 "component_config_url": COMPONENT_CONFIG_URL,
@@ -645,7 +682,8 @@ class VariableConfigFlow(ConfigFlow, domain=DOMAIN):
             ConfigFlowResult: A created device-tracker entry, or its configuration form.
         """
         errors = {} if errors is None else errors
-        if user_input is not None:
+        _check_attributes(user_input, errors)
+        if user_input is not None and not errors:
             user_input.update({CONF_ENTITY_PLATFORM: Platform.DEVICE_TRACKER})
             user_input.update({CONF_YAML_VARIABLE: yaml_variable})
             if yaml_variable:
@@ -657,7 +695,7 @@ class VariableConfigFlow(ConfigFlow, domain=DOMAIN):
         # Show the form again, including any errors found with the input.
         return self.async_show_form(
             step_id="add_device_tracker",
-            data_schema=ADD_DEVICE_TRACKER_SCHEMA,
+            data_schema=self.add_suggested_values_to_schema(ADD_DEVICE_TRACKER_SCHEMA, user_input),
             errors=errors,
             description_placeholders={
                 "component_config_url": COMPONENT_CONFIG_URL,
@@ -699,7 +737,7 @@ class VariableConfigFlow(ConfigFlow, domain=DOMAIN):
         # Show the form again, including any errors found with the input.
         return self.async_show_form(
             step_id="add_device",
-            data_schema=ADD_DEVICE_SCHEMA,
+            data_schema=self.add_suggested_values_to_schema(ADD_DEVICE_SCHEMA, user_input),
             errors=errors,
             description_placeholders={
                 "component_config_url": COMPONENT_CONFIG_URL,
@@ -763,566 +801,291 @@ class VariableOptionsFlowHandler(OptionsFlow):
         return self.async_abort(reason="unknown")
 
     async def async_step_change_sensor_value(
-        self, user_input: dict | None = None, errors: dict | None = None
+        self, user_input: dict[str, Any] | None = None, errors: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Apply sensor updates through its entity service or display its value form.
 
         Args:
-            user_input (dict | None): Submitted sensor value and attributes, if any.
-            errors (dict | None): Validation errors keyed by form field.
+            user_input (dict[str, Any] | None): Submitted sensor value and attributes, if any.
+            errors (dict[str, Any] | None): Validation errors keyed by form field.
 
         Returns:
             ConfigFlowResult: An update-confirmation or missing-entity abort, or the value form.
         """
-        # user_input can be None; normalize to an empty dict for safe .get()/.update()
-        user_input = user_input or {}
-        errors = {} if errors is None else errors
-        ent = entity_registry.async_entries_for_config_entry(
-            entity_registry.async_get(self.hass), self.config_entry.entry_id
-        )
-        entity_id = None
-        state = None
-        if len(ent) > 0:
-            entity_id = ent[0].entity_id
-            state = self.hass.states.get(entity_id)
-        else:
-            _LOGGER.error("Unable to load Variable to Change Value")
-        _LOGGER.debug("[Change Sensor Value] entity_id: %s", entity_id)
-        _LOGGER.debug("[Change Sensor Value] state: %s", state)
-        if entity_id is None or state is None:
-            return self.async_abort(reason="entity_not_found")
-        if user_input:
-            _LOGGER.debug("[Change Sensor Value] user_input: %s", user_input)
-            val: Any = user_input.get(CONF_VALUE)
-            if (
-                val is not None
-                and isinstance(val, str)
-                and self.config_entry.data.get(CONF_VALUE_TYPE) == "datetime"
-            ):
-                if (
-                    user_input.get(CONF_TZOFFSET) is not None
-                    and re.match(r"^[+-]?\d\d\:?\d\d\s*$", str(user_input.get(CONF_TZOFFSET)))
-                    is not None
-                ):
-                    val = val + str(user_input.get(CONF_TZOFFSET))
-                else:
-                    val += "+0000"
-            _LOGGER.debug("[Change Sensor Value] val: %s", val)
-            try:
-                newval = value_to_type(
-                    val,
-                    self.config_entry.data.get(CONF_VALUE_TYPE),
-                )
-            except ValueError:
-                errors["base"] = "invalid_value_type"
-            else:
-                user_input[CONF_VALUE] = newval
-
-            if not errors:
-                update_variable = {
-                    CONF_ENTITY_ID: [entity_id],
-                    ATTR_REPLACE_ATTRIBUTES: True,
-                }
-                update_variable.update({ATTR_VALUE: val})
-                update_variable.update({ATTR_ATTRIBUTES: user_input.get(ATTR_ATTRIBUTES)})
-                _LOGGER.debug("[Change Sensor Value] update_variable: %s", update_variable)
-                await self.hass.services.async_call(
-                    DOMAIN, SERVICE_UPDATE_SENSOR, service_data=update_variable
-                )
-                return self.async_abort(reason="value_changed")
-
-        change_sensor_value_schema = self.build_change_sensor_value(state)
-
-        if self.config_entry.data.get(CONF_NAME) is None or self.config_entry.data.get(
-            CONF_NAME
-        ) == self.config_entry.data.get(CONF_VARIABLE_ID):
-            disp_name = self.config_entry.data.get(CONF_VARIABLE_ID)
-        else:
-            disp_name = (
-                f"{self.config_entry.data.get(CONF_NAME)} "
-                f"({self.config_entry.data.get(CONF_VARIABLE_ID)})"
-            )
-
-        return self.async_show_form(
-            step_id="change_sensor_value",
-            data_schema=change_sensor_value_schema,
-            errors=errors,
-            description_placeholders={"disp_name": str(disp_name)},
-        )
-
-    def build_change_sensor_value(self, state: State) -> vol.Schema:
-        """Build the schema for changing a sensor value.
-
-        Args:
-            state (State): Current Home Assistant state for the sensor entity.
-
-        Returns:
-            vol.Schema: Schema with fields compatible with the sensor's current configuration.
-        """
-        change_variable_value_schema = vol.Schema({})
-        if self.config_entry.data.get(CONF_DEVICE_CLASS) == sensor.SensorDeviceClass.DATE:
-            if state.state:
-                change_variable_value_schema = change_variable_value_schema.extend(
-                    {
-                        vol.Optional(
-                            CONF_VALUE,
-                            default=state.state,
-                        ): selector.DateSelector(selector.DateSelectorConfig())
-                    }
-                )
-            else:
-                change_variable_value_schema = change_variable_value_schema.extend(
-                    {
-                        vol.Optional(
-                            CONF_VALUE,
-                        ): selector.DateSelector(selector.DateSelectorConfig())
-                    }
-                )
-
-        elif self.config_entry.data.get(CONF_DEVICE_CLASS) == sensor.SensorDeviceClass.TIMESTAMP:
-            if state.state:
-                dt = value_to_type(state.state, self.config_entry.data.get(CONF_VALUE_TYPE))
-                if dt is not None and isinstance(dt, datetime.datetime):
-                    tz_offset = dt.strftime("%z")
-                    if tz_offset is None:
-                        tz_offset = "+0000"
-                    ts_val = dt.strftime("%Y-%m-%d %H:%M:%S")
-                else:
-                    ts_val = None
-                    tz_offset = "+0000"
-                _LOGGER.debug("ts_val: %s", ts_val)
-                _LOGGER.debug("tz_offset: %s", tz_offset)
-                change_variable_value_schema = change_variable_value_schema.extend(
-                    {
-                        vol.Optional(
-                            CONF_VALUE,
-                            default=ts_val,
-                        ): selector.DateTimeSelector(selector.DateTimeSelectorConfig()),
-                        vol.Optional(
-                            CONF_TZOFFSET,
-                            default=tz_offset,
-                        ): selector.TextSelector(selector.TextSelectorConfig()),
-                    }
-                )
-            else:
-                default_tzoffset = datetime.datetime.now(
-                    dt_util.get_time_zone(self.hass.config.time_zone)
-                ).strftime("%z")
-                if default_tzoffset is None:
-                    default_tzoffset = "+0000"
-                _LOGGER.debug("default_tzoffset: %s", default_tzoffset)
-                change_variable_value_schema = change_variable_value_schema.extend(
-                    {
-                        vol.Optional(
-                            CONF_VALUE,
-                        ): selector.DateTimeSelector(selector.DateTimeSelectorConfig()),
-                        vol.Optional(
-                            CONF_TZOFFSET,
-                            default=default_tzoffset,
-                        ): selector.TextSelector(selector.TextSelectorConfig()),
-                    }
-                )
-        elif state.state:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(
-                        CONF_VALUE,
-                        default=str(state.state),
-                    ): selector.TextSelector(selector.TextSelectorConfig())
-                }
-            )
-        else:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(
-                        CONF_VALUE,
-                    ): selector.TextSelector(selector.TextSelectorConfig())
-                }
-            )
-        if state.as_dict().get("attributes"):
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(
-                        CONF_ATTRIBUTES, default=state.as_dict().get("attributes")
-                    ): selector.ObjectSelector(selector.ObjectSelectorConfig())
-                }
-            )
-        else:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector(
-                        selector.ObjectSelectorConfig()
-                    )
-                }
-            )
-        return change_variable_value_schema
+        return await self._async_change_value(Platform.SENSOR, user_input, errors)
 
     async def async_step_change_binary_sensor_value(
-        self, user_input: dict | None = None, errors: dict | None = None
+        self, user_input: dict[str, Any] | None = None, errors: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Apply binary-sensor updates through its entity service or display its value form.
 
         Args:
-            user_input (dict | None): Submitted binary-sensor value and attributes, if any.
-            errors (dict | None): Validation errors keyed by form field.
+            user_input (dict[str, Any] | None): Submitted binary state and attributes.
+            errors (dict[str, Any] | None): Validation errors keyed by form field.
 
         Returns:
             ConfigFlowResult: An update-confirmation or missing-entity abort, or the value form.
         """
-        user_input = user_input or {}
-        errors = {} if errors is None else errors
-        ent = entity_registry.async_entries_for_config_entry(
-            entity_registry.async_get(self.hass), self.config_entry.entry_id
-        )
-        entity_id = None
-        state = None
-        if len(ent) > 0:
-            entity_id = ent[0].entity_id
-            state = self.hass.states.get(entity_id)
-        else:
-            _LOGGER.error("Unable to load Variable to Change Value")
-        _LOGGER.debug("[Change Binary Sensor Value] entity_id: %s", entity_id)
-        _LOGGER.debug("[Change Binary Sensor Value] state: %s", state)
-        if entity_id is None or state is None:
-            return self.async_abort(reason="entity_not_found")
-        if user_input:
-            _LOGGER.debug("[Change Binary Sensor Value] user_input: %s", user_input)
-
-            if not errors:
-                update_variable = {
-                    CONF_ENTITY_ID: [entity_id],
-                    ATTR_REPLACE_ATTRIBUTES: True,
-                }
-                update_variable.update({ATTR_VALUE: user_input.get(CONF_VALUE)})
-                update_variable.update({ATTR_ATTRIBUTES: user_input.get(ATTR_ATTRIBUTES)})
-                _LOGGER.debug("[Change Binary Sensor Value] update_variable: %s", update_variable)
-                await self.hass.services.async_call(
-                    DOMAIN, SERVICE_UPDATE_BINARY_SENSOR, service_data=update_variable
-                )
-                return self.async_abort(reason="value_changed")
-
-        change_binary_sensor_value_schema = self.build_change_binary_sensor_value(state)
-
-        if self.config_entry.data.get(CONF_NAME) is None or self.config_entry.data.get(
-            CONF_NAME
-        ) == self.config_entry.data.get(CONF_VARIABLE_ID):
-            disp_name = self.config_entry.data.get(CONF_VARIABLE_ID)
-        else:
-            disp_name = (
-                f"{self.config_entry.data.get(CONF_NAME)} "
-                f"({self.config_entry.data.get(CONF_VARIABLE_ID)})"
-            )
-
-        return self.async_show_form(
-            step_id="change_binary_sensor_value",
-            data_schema=change_binary_sensor_value_schema,
-            errors=errors,
-            description_placeholders={"disp_name": str(disp_name)},
-        )
-
-    def build_change_binary_sensor_value(self, state: State) -> vol.Schema:
-        """Build the schema for changing a binary-sensor value.
-
-        Args:
-            state (State): Current Home Assistant state for the binary-sensor entity.
-
-        Returns:
-            vol.Schema: Schema with fields compatible with the binary sensor configuration.
-        """
-        if state.state is None or (
-            isinstance(state.state, str)
-            and state.state.lower() in ["", "none", "unknown", "unavailable"]
-        ):
-            bistate = "None"
-        elif state.state == STATE_OFF:
-            bistate = "false"
-        elif state.state == STATE_ON:
-            bistate = "true"
-        else:
-            bistate = state.state
-        change_variable_value_schema = vol.Schema(
-            {
-                vol.Optional(
-                    CONF_VALUE,
-                    default=bistate,
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=["None", "true", "false"],
-                        translation_key="boolean_options",
-                        multiple=False,
-                        custom_value=False,
-                        mode=selector.SelectSelectorMode.LIST,
-                    )
-                )
-            }
-        )
-        if state.as_dict().get("attributes"):
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(
-                        CONF_ATTRIBUTES, default=state.as_dict().get("attributes")
-                    ): selector.ObjectSelector(selector.ObjectSelectorConfig())
-                }
-            )
-        else:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector(
-                        selector.ObjectSelectorConfig()
-                    )
-                }
-            )
-        return change_variable_value_schema
+        return await self._async_change_value(Platform.BINARY_SENSOR, user_input, errors)
 
     async def async_step_change_device_tracker_value(
-        self, user_input: dict | None = None, errors: dict | None = None
+        self, user_input: dict[str, Any] | None = None, errors: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Apply tracker updates through its entity service or display its value form.
 
         Args:
-            user_input (dict | None): Submitted device-tracker value and attributes, if any.
-            errors (dict | None): Validation errors keyed by form field.
+            user_input (dict[str, Any] | None): Submitted position and attributes.
+            errors (dict[str, Any] | None): Validation errors keyed by form field.
 
         Returns:
             ConfigFlowResult: An update-confirmation or missing-entity abort, or the value form.
         """
-        user_input = user_input or {}
-        errors = {} if errors is None else errors
-        ent = entity_registry.async_entries_for_config_entry(
-            entity_registry.async_get(self.hass), self.config_entry.entry_id
-        )
-        entity_id = None
-        state = None
-        if len(ent) > 0:
-            entity_id = ent[0].entity_id
-            state = self.hass.states.get(entity_id)
-        else:
-            _LOGGER.error("Unable to load Variable to Change Value")
-        _LOGGER.debug("[Change Device Tracker Value] entity_id: %s", entity_id)
-        _LOGGER.debug("[Change Device Tracker Value] state: %s", state)
-        if entity_id is None or state is None:
-            return self.async_abort(reason="entity_not_found")
-        if user_input:
-            _LOGGER.debug("[Change Device Tracker Value] user_input: %s", user_input)
+        return await self._async_change_value(Platform.DEVICE_TRACKER, user_input, errors)
 
-            if not errors:
-                update_variable = {
-                    CONF_ENTITY_ID: [entity_id],
-                    ATTR_REPLACE_ATTRIBUTES: True,
-                }
-                # Preserve zero coordinates/levels; truthy checks would drop them.
-                if user_input.get(ATTR_LATITUDE) is not None:
-                    update_variable.update({ATTR_LATITUDE: user_input.get(ATTR_LATITUDE)})
-                if user_input.get(ATTR_LONGITUDE) is not None:
-                    update_variable.update({ATTR_LONGITUDE: user_input.get(ATTR_LONGITUDE)})
-                if user_input.get(ATTR_LOCATION_NAME):
-                    update_variable.update({ATTR_LOCATION_NAME: user_input.get(ATTR_LOCATION_NAME)})
-                if user_input.get(ATTR_DELETE_LOCATION_NAME):
-                    update_variable.update(
-                        {ATTR_DELETE_LOCATION_NAME: user_input.get(ATTR_DELETE_LOCATION_NAME)}
-                    )
-                if user_input.get(ATTR_IN_ZONES) is not None:
-                    update_variable.update({ATTR_IN_ZONES: user_input.get(ATTR_IN_ZONES)})
-                if user_input.get(ATTR_DELETE_IN_ZONES):
-                    update_variable.update(
-                        {ATTR_DELETE_IN_ZONES: user_input.get(ATTR_DELETE_IN_ZONES)}
-                    )
-                if user_input.get(ATTR_GPS_ACCURACY) is not None:
-                    update_variable.update({ATTR_GPS_ACCURACY: user_input.get(ATTR_GPS_ACCURACY)})
-                if user_input.get(ATTR_BATTERY_LEVEL) is not None:
-                    update_variable.update({ATTR_BATTERY_LEVEL: user_input.get(ATTR_BATTERY_LEVEL)})
-                update_variable.update({ATTR_ATTRIBUTES: user_input.get(ATTR_ATTRIBUTES)})
-                _LOGGER.debug("[Change Device Tracker Value] update_variable: %s", update_variable)
-                await self.hass.services.async_call(
-                    DOMAIN, SERVICE_UPDATE_DEVICE_TRACKER, service_data=update_variable
-                )
-                return self.async_abort(reason="value_changed")
-
-        change_device_tracker_value_schema = self.build_change_device_tracker_value(state)
-
-        if self.config_entry.data.get(CONF_NAME) is None or self.config_entry.data.get(
-            CONF_NAME
-        ) == self.config_entry.data.get(CONF_VARIABLE_ID):
-            disp_name = self.config_entry.data.get(CONF_VARIABLE_ID)
-        else:
-            disp_name = (
-                f"{self.config_entry.data.get(CONF_NAME)} "
-                f"({self.config_entry.data.get(CONF_VARIABLE_ID)})"
-            )
-        if state is not None and getattr(state, "state", None):
-            dt_state = str(state.state)
-        else:
-            dt_state = "None"
-
-        return self.async_show_form(
-            step_id="change_device_tracker_value",
-            data_schema=change_device_tracker_value_schema,
-            errors=errors,
-            description_placeholders={
-                "disp_name": str(disp_name),
-                "dt_state": str(dt_state),
-            },
-        )
-
-    def build_change_device_tracker_value(self, state: State) -> vol.Schema:
-        """Build the schema for changing a device-tracker value.
-
-        Args:
-            state (State): Current Home Assistant state for the device-tracker entity.
+    def _live_entity(self) -> Entity | None:
+        """Find the loaded variable for this entry without retaining it across reloads.
 
         Returns:
-            vol.Schema: Schema with fields compatible with the device tracker configuration.
+            Entity | None: The loaded entity, or None after removal or unload.
         """
-        attr = dict(state.attributes)
-        lat = attr.pop(ATTR_LATITUDE, None)
-        long = attr.pop(ATTR_LONGITUDE, None)
-        loc = attr.pop(ATTR_LOCATION_NAME, None)
-        in_zones = attr.pop(ATTR_IN_ZONES, None)
-        gpsacc = attr.pop(ATTR_GPS_ACCURACY, None)
-        battlvl = attr.pop(ATTR_BATTERY_LEVEL, None)
-        change_variable_value_schema = vol.Schema(
-            {
-                vol.Required(ATTR_LATITUDE, default=lat): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=-90,
-                        max=90,
-                        step="any",
-                        unit_of_measurement="°",
-                        mode=selector.NumberSelectorMode.BOX,
+        entries = entity_registry.async_entries_for_config_entry(
+            entity_registry.async_get(self.hass), self.config_entry.entry_id
+        )
+        if not entries:
+            return None
+        entity_id = entries[0].entity_id
+        for platform in entity_platform.async_get_platforms(self.hass, DOMAIN):
+            if (entity := platform.entities.get(entity_id)) is not None:
+                return entity
+        return None
+
+    async def _async_change_value(
+        self,
+        platform: Platform,
+        user_input: dict[str, Any] | None,
+        errors: dict[str, str] | None,
+    ) -> ConfigFlowResult:
+        """Submit a live edit and keep the form open if validation or the action fails.
+
+        Args:
+            platform (Platform): Type of variable being edited.
+            user_input (dict[str, Any] | None): Submitted values, if any.
+            errors (dict[str, str] | None): Previously reported input errors.
+
+        Returns:
+            ConfigFlowResult: A confirmation, missing entity message, or editable form.
+        """
+        entity = self._live_entity()
+        if (
+            entity is None
+            or (state := self.hass.states.get(entity.entity_id)) is None
+            or state.state == STATE_UNAVAILABLE
+        ):
+            return self.async_abort(reason="entity_not_found")
+
+        # user_input can be None; normalize to an empty dict for safe .get()/.update()
+        values = user_input or {}
+        errors = {} if errors is None else errors
+        if values:
+            _check_attributes(values, errors, live=True)
+            data = self._live_action_data(platform, state.entity_id, values, errors)
+            if not errors:
+                service = {
+                    Platform.SENSOR: SERVICE_UPDATE_SENSOR,
+                    Platform.BINARY_SENSOR: SERVICE_UPDATE_BINARY_SENSOR,
+                    Platform.DEVICE_TRACKER: SERVICE_UPDATE_DEVICE_TRACKER,
+                }[platform]
+                try:
+                    await self.hass.services.async_call(
+                        DOMAIN, service, service_data=data, blocking=True
                     )
+                except (HomeAssistantError, vol.Invalid, ValueError) as err:
+                    _LOGGER.warning("Unable to update %s: %s", state.entity_id, err)
+                    errors["base"] = "update_failed"
+                else:
+                    return self.async_abort(reason="value_changed")
+
+        config = self.config_entry.data
+        placeholders = {"disp_name": _display_name(config)}
+        attributes = dict(entity.extra_state_attributes or {})
+        if isinstance(entity, sensor.SensorEntity):
+            schema, suggestions = self._sensor_value_form(entity)
+            placeholders["device_class"] = str(config.get(CONF_DEVICE_CLASS, "None"))
+            placeholders["value_type"] = str(config.get(CONF_VALUE_TYPE, "string"))
+            if entity.native_unit_of_measurement:
+                placeholders["disp_name"] += f" ({entity.native_unit_of_measurement})"
+        elif isinstance(entity, TrackerEntity):
+            schema, suggestions = self._tracker_value_form(entity, state)
+            placeholders["dt_state"] = state.state
+            # The tracking type is published only on newer HA versions.
+            for key in (
+                ATTR_SOURCE_TYPE,
+                ATTR_LOCATION_NAME,
+                ATTR_BATTERY_LEVEL,
+                *(entity.capability_attributes or ()),
+            ):
+                attributes.pop(key, None)
+        else:
+            schema = vol.Schema({vol.Optional(CONF_VALUE): BINARY_VALUE_SELECTOR})
+            suggestions = {
+                CONF_VALUE: {STATE_ON: "true", STATE_OFF: "false"}.get(state.state, "None")
+            }
+
+        schema = schema.extend({vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector()})
+        if attributes:
+            suggestions[CONF_ATTRIBUTES] = attributes
+        suggestions.update(values)
+        return self.async_show_form(
+            step_id=f"change_{platform}_value",
+            data_schema=self.add_suggested_values_to_schema(schema, suggestions),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    def _live_action_data(
+        self,
+        platform: Platform,
+        entity_id: str,
+        values: dict[str, Any],
+        errors: dict[str, str],
+    ) -> dict[str, Any]:
+        """Build the entity action payload without changing the editable values.
+
+        Args:
+            platform (Platform): Variable type.
+            entity_id (str): Current entity identifier.
+            values (dict[str, Any]): Submitted form fields.
+            errors (dict[str, str]): Input errors to populate.
+
+        Returns:
+            dict[str, Any]: Action arguments for the explicitly submitted fields.
+        """
+        data: dict[str, Any] = {CONF_ENTITY_ID: [entity_id]}
+        if CONF_ATTRIBUTES in values:
+            data[ATTR_ATTRIBUTES] = values[CONF_ATTRIBUTES]
+            data[ATTR_REPLACE_ATTRIBUTES] = True
+        if platform == Platform.DEVICE_TRACKER:
+            # Preserve zero coordinates/levels; truthy checks would drop them.
+            for key in (
+                ATTR_LATITUDE,
+                ATTR_LONGITUDE,
+                ATTR_GPS_ACCURACY,
+                ATTR_BATTERY_LEVEL,
+                ATTR_IN_ZONES,
+            ):
+                if values.get(key) is not None:
+                    data[key] = values[key]
+            for key in (ATTR_LOCATION_NAME, ATTR_DELETE_LOCATION_NAME, ATTR_DELETE_IN_ZONES):
+                if values.get(key):
+                    data[key] = values[key]
+        elif CONF_VALUE in values:
+            if platform == Platform.SENSOR:
+                value_type = self.config_entry.data.get(CONF_VALUE_TYPE)
+                value = _sensor_input(values, value_type)
+                try:
+                    value_to_type(value, value_type)
+                except ValueError:
+                    errors[CONF_VALUE] = "invalid_value_type"
+                data[ATTR_VALUE] = value
+            else:
+                data[ATTR_VALUE] = values[CONF_VALUE]
+        return data
+
+    def _sensor_value_form(self, entity: sensor.SensorEntity) -> tuple[vol.Schema, dict[str, Any]]:
+        """Suggest the native value consumed by the service, before display conversion.
+
+        Args:
+            entity (sensor.SensorEntity): Loaded variable sensor.
+
+        Returns:
+            tuple[vol.Schema, dict[str, Any]]: Typed fields and suggested values.
+        """
+        value = entity.native_value
+        suggestions: dict[str, Any] = {}
+        value_type = self.config_entry.data.get(CONF_VALUE_TYPE)
+        if value_type == "datetime":
+            schema = vol.Schema(
+                {
+                    vol.Optional(CONF_VALUE): selector.DateTimeSelector(),
+                    vol.Optional(CONF_TZOFFSET): selector.TextSelector(),
+                }
+            )
+            if isinstance(value, datetime.datetime):
+                suggestions[CONF_VALUE] = value.strftime("%Y-%m-%d %H:%M:%S")
+                suggestions[CONF_TZOFFSET] = value.strftime("%z") or "+0000"
+            else:
+                suggestions[CONF_TZOFFSET] = datetime.datetime.now(
+                    dt_util.get_time_zone(self.hass.config.time_zone)
+                ).strftime("%z")
+        else:
+            field = selector.DateSelector() if value_type == "date" else selector.TextSelector()
+            schema = vol.Schema({vol.Optional(CONF_VALUE): field})
+            if value is not None:
+                suggestions[CONF_VALUE] = str(value)
+        return schema, suggestions
+
+    @staticmethod
+    def _tracker_value_form(
+        entity: TrackerEntity, state: State
+    ) -> tuple[vol.Schema, dict[str, Any]]:
+        """Suggest explicit zone overrides without pinning zones inferred from GPS.
+
+        Args:
+            entity (TrackerEntity): Loaded tracker with its optional manual override.
+            state (State): Current state containing the position and tracker details.
+
+        Returns:
+            tuple[vol.Schema, dict[str, Any]]: Tracker fields and suggested values.
+        """
+        schema = vol.Schema(
+            {
+                **TRACKER_POSITION_FIELDS,
+                vol.Optional(ATTR_DELETE_LOCATION_NAME): selector.BooleanSelector(),
+                vol.Optional(ATTR_IN_ZONES): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="zone", multiple=True)
                 ),
-                vol.Required(ATTR_LONGITUDE, default=long): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=-180,
-                        max=180,
-                        step="any",
-                        unit_of_measurement="°",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
+                vol.Optional(ATTR_DELETE_IN_ZONES): selector.BooleanSelector(),
+                **TRACKER_DETAIL_FIELDS,
             }
         )
-        if loc is None:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(ATTR_LOCATION_NAME): cv.string,
-                }
+        suggestions = {
+            key: state.attributes[key]
+            for key in (
+                ATTR_LATITUDE,
+                ATTR_LONGITUDE,
+                ATTR_LOCATION_NAME,
+                ATTR_GPS_ACCURACY,
+                ATTR_BATTERY_LEVEL,
             )
-        else:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(
-                        ATTR_LOCATION_NAME,
-                        default=loc,
-                    ): cv.string,
-                }
-            )
-        change_variable_value_schema = change_variable_value_schema.extend(
-            {
-                vol.Optional(
-                    ATTR_DELETE_LOCATION_NAME,
-                ): selector.BooleanSelector(selector.BooleanSelectorConfig())
-            }
-        )
-        zone_selector = selector.EntitySelector(
-            selector.EntitySelectorConfig(domain="zone", multiple=True)
-        )
-        if in_zones:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {vol.Optional(ATTR_IN_ZONES, default=in_zones): zone_selector}
-            )
-        else:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {vol.Optional(ATTR_IN_ZONES): zone_selector}
-            )
-        change_variable_value_schema = change_variable_value_schema.extend(
-            {
-                vol.Optional(ATTR_DELETE_IN_ZONES): selector.BooleanSelector(
-                    selector.BooleanSelectorConfig()
-                )
-            }
-        )
-        if gpsacc is None:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(ATTR_GPS_ACCURACY): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=1000000,
-                            step=1,
-                            unit_of_measurement="m",
-                            mode=selector.NumberSelectorMode.BOX,
-                        )
-                    ),
-                }
-            )
-        else:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(
-                        ATTR_GPS_ACCURACY,
-                        default=gpsacc,
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=1000000,
-                            step=1,
-                            unit_of_measurement="m",
-                            mode=selector.NumberSelectorMode.BOX,
-                        )
-                    ),
-                }
-            )
-        if battlvl is None:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(
-                        ATTR_BATTERY_LEVEL,
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=100,
-                            step=1,
-                            unit_of_measurement="%",
-                            mode=selector.NumberSelectorMode.BOX,
-                        )
-                    ),
-                }
-            )
-        else:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(
-                        ATTR_BATTERY_LEVEL,
-                        default=battlvl,
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=100,
-                            step=1,
-                            unit_of_measurement="%",
-                            mode=selector.NumberSelectorMode.BOX,
-                        )
-                    ),
-                }
-            )
-        if attr:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(CONF_ATTRIBUTES, default=attr): selector.ObjectSelector(
-                        selector.ObjectSelectorConfig()
-                    )
-                }
-            )
-        else:
-            change_variable_value_schema = change_variable_value_schema.extend(
-                {
-                    vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector(
-                        selector.ObjectSelectorConfig()
-                    )
-                }
-            )
-        return change_variable_value_schema
+            if state.attributes.get(key) is not None
+        }
+        if entity.in_zones is not None:
+            suggestions[ATTR_IN_ZONES] = entity.in_zones
+        return schema, suggestions
+
+    async def _async_save_settings(self, changes: dict[str, Any], errors: dict[str, str]) -> bool:
+        """Save settings, keeping the editable input separate from the persisted data.
+
+        Args:
+            changes (dict[str, Any]): Submitted settings for the variable.
+            errors (dict[str, str]): Form errors to populate when the reload fails.
+
+        Returns:
+            bool: Whether Home Assistant loaded the new settings.
+        """
+        data = {**self.config_entry.data, **changes}
+        if data.pop(CONF_CLEAR_DEVICE_ID, False):
+            data.pop(CONF_DEVICE_ID, None)
+        if data.get(CONF_ENTITY_PLATFORM) == Platform.SENSOR:
+            data = _sensor_data(data)
+        data[CONF_UPDATED] = True
+        try:
+            await async_update_variable_entry(self.hass, self.config_entry, data)
+        except HomeAssistantError as err:
+            _LOGGER.warning("Unable to apply variable settings: %s", err)
+            errors["base"] = "reload_failed"
+            return False
+        return True
 
     async def async_step_sensor_options(
         self,
@@ -1346,15 +1109,7 @@ class VariableOptionsFlowHandler(OptionsFlow):
 
         sensor_options_page_1_schema = self.build_sensor_options_page_1()
 
-        if self.config_entry.data.get(CONF_NAME) is None or self.config_entry.data.get(
-            CONF_NAME
-        ) == self.config_entry.data.get(CONF_VARIABLE_ID):
-            disp_name = self.config_entry.data.get(CONF_VARIABLE_ID)
-        else:
-            disp_name = (
-                f"{self.config_entry.data.get(CONF_NAME)} "
-                f"({self.config_entry.data.get(CONF_VARIABLE_ID)})"
-            )
+        disp_name = _display_name(self.config_entry.data)
 
         return self.async_show_form(
             step_id="sensor_options",
@@ -1377,14 +1132,7 @@ class VariableOptionsFlowHandler(OptionsFlow):
                 vol.Optional(
                     CONF_DEVICE_CLASS,
                     default=self.config_entry.data.get(CONF_DEVICE_CLASS, "None"),
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=SENSOR_DEVICE_CLASS_SELECT_LIST,
-                        multiple=False,
-                        custom_value=False,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                ),
+                ): SENSOR_CLASS_SELECTOR,
             }
         )
 
@@ -1445,69 +1193,32 @@ class VariableOptionsFlowHandler(OptionsFlow):
         errors = {} if errors is None else errors
         if user_input is not None:
             _LOGGER.debug("[Sensor Options Page 2] user_input: %s", user_input)
-            val: Any
-            if (
-                user_input.get(CONF_VALUE) is not None
-                and isinstance(user_input.get(CONF_VALUE), str)
-                and self.sensor_options_page_1.get(CONF_VALUE_TYPE) == "datetime"
-            ):
-                tzoffset = str(user_input.get(CONF_TZOFFSET, ""))
-                value = str(user_input.get(CONF_VALUE))
-                if re.match(r"^[+-]?\d\d\:?\d\d\s*$", tzoffset) is not None:
-                    val = value + tzoffset
-                else:
-                    val = value + "+0000"
-            else:
-                val = user_input.get(CONF_VALUE)
-            _LOGGER.debug("[New Sensor Page 2] val: %s", val)
+            _check_attributes(user_input, errors)
+            val = _sensor_input(user_input, self.sensor_options_page_1.get(CONF_VALUE_TYPE))
             try:
                 newval = value_to_type(
                     val,
                     self.sensor_options_page_1.get(CONF_VALUE_TYPE),
                 )
             except ValueError:
-                errors["base"] = "invalid_value_type"
+                errors[CONF_VALUE] = "invalid_value_type"
             else:
-                user_input[CONF_VALUE] = newval
-
-            if not errors:
-                if self.sensor_options_page_1 is not None and self.sensor_options_page_1:
-                    user_input.update(self.sensor_options_page_1)
-                for m in dict(self.config_entry.data):
-                    user_input.setdefault(m, self.config_entry.data[m])
-                if user_input.get(CONF_CLEAR_DEVICE_ID, False):
-                    user_input.pop(CONF_DEVICE_ID, None)
-                user_input.pop(CONF_CLEAR_DEVICE_ID, None)
-                if user_input is not None:
-                    for k, v in list(user_input.items()):
-                        if v is None or (isinstance(v, str) and v.lower() == "none"):
-                            user_input.pop(k, None)
-                user_input.update({CONF_UPDATED: True})
-                _LOGGER.debug("[Sensor Options Page 2] Final user_input: %s", user_input)
-
-                self.hass.config_entries.async_update_entry(
-                    self.config_entry,
-                    data=user_input,
-                    options={},
-                )
-                await self.hass.config_entries.async_reload(self.config_entry.entry_id)
-                return self.async_create_entry(title="", data=user_input)
+                changes = {**user_input, CONF_VALUE: newval, **self.sensor_options_page_1}
+                if not errors and await self._async_save_settings(changes, errors):
+                    return self.async_create_entry(title="", data={})
 
         sensor_options_page_2_schema = self.build_sensor_options_page_2()
 
-        if self.config_entry.data.get(CONF_NAME) is None or self.config_entry.data.get(
-            CONF_NAME
-        ) == self.config_entry.data.get(CONF_VARIABLE_ID):
-            disp_name = self.config_entry.data.get(CONF_VARIABLE_ID)
-        else:
-            disp_name = (
-                f"{self.config_entry.data.get(CONF_NAME)} "
-                f"({self.config_entry.data.get(CONF_VARIABLE_ID)})"
-            )
+        disp_name = _display_name(self.config_entry.data)
+        suggestions = dict(user_input or {})
+        if user_input is None and self.config_entry.data.get(CONF_ATTRIBUTES):
+            suggestions[CONF_ATTRIBUTES] = self.config_entry.data[CONF_ATTRIBUTES]
 
         return self.async_show_form(
             step_id="sensor_options_page_2",
-            data_schema=sensor_options_page_2_schema,
+            data_schema=self.add_suggested_values_to_schema(
+                sensor_options_page_2_schema, suggestions
+            ),
             errors=errors,
             description_placeholders={
                 "disp_name": str(disp_name),
@@ -1516,239 +1227,13 @@ class VariableOptionsFlowHandler(OptionsFlow):
             },
         )
 
-    def check_value_default(
-        self, new_device_class: sensor.SensorDeviceClass | str | None
-    ) -> tuple[bool, object]:
-        """Return whether the existing value remains a valid default.
-
-        Args:
-            new_device_class (sensor.SensorDeviceClass | str | None): Proposed sensor
-                device class from the options form.
-
-        Returns:
-            tuple[bool, object]: Whether the current value is valid and the value to
-                use as its default.
-        """
-        _LOGGER.debug(
-            "[check_value_default] value: %s, current device_class: %s (%s), "
-            "new_device_class: %s (%s)",
-            self.config_entry.data.get(CONF_VALUE),
-            self.config_entry.data.get(CONF_DEVICE_CLASS),
-            type(self.config_entry.data.get(CONF_DEVICE_CLASS)),
-            new_device_class,
-            type(new_device_class),
-        )
-        val_default_value = None
-        cfg_val = self.config_entry.data.get(CONF_VALUE)
-        if (
-            cfg_val is None
-            or (isinstance(cfg_val, str) and cfg_val.lower() == "none")
-            or self.config_entry.data.get(CONF_DEVICE_CLASS) != new_device_class
-        ):
-            val_default = False
-        else:
-            val_default = True
-            val_default_value = self.config_entry.data.get(CONF_VALUE)
-        return val_default, val_default_value
-
     def build_sensor_options_page_2(self) -> vol.Schema:
         """Build the schema for the second sensor options page.
 
         Returns:
             vol.Schema: Schema with values, attributes, and units for the selected class.
         """
-        sensor_state_class_select_list = []
-        sensor_state_class_select_list.append(selector.SelectOptionDict(label="None", value="None"))
-        sensor_units_select_list = []
-        sensor_units_select_list.append(selector.SelectOptionDict(label="None", value="None"))
-        _LOGGER.debug(
-            "[build_sensor_options_page_2] device_class: %s (%s)",
-            self.sensor_options_page_1.get(CONF_DEVICE_CLASS),
-            type(self.sensor_options_page_1.get(CONF_DEVICE_CLASS)),
-        )
-        device_class = _normalize_sensor_device_class(
-            self.sensor_options_page_1.get(CONF_DEVICE_CLASS)
-        )
-        val_default, val_default_value = self.check_value_default(device_class)
-
-        sensor_options_page_2_schema = vol.Schema({})
-        if device_class is not None:
-            state_classes = sensor.DEVICE_CLASS_STATE_CLASSES.get(device_class, set())
-            sensor_state_class_select_list.extend(
-                selector.SelectOptionDict(label=str(state_class.name), value=str(state_class.value))
-                for state_class in state_classes
-            )
-            sensor_units_select_list.extend(_sensor_unit_options(device_class))
-
-            if device_class == sensor.SensorDeviceClass.DATE:
-                value_type = "date"
-                if val_default:
-                    sensor_options_page_2_schema = sensor_options_page_2_schema.extend(
-                        {
-                            vol.Optional(
-                                CONF_VALUE,
-                                default=val_default_value,
-                            ): selector.DateSelector(selector.DateSelectorConfig())
-                        }
-                    )
-                else:
-                    sensor_options_page_2_schema = sensor_options_page_2_schema.extend(
-                        {
-                            vol.Optional(
-                                CONF_VALUE,
-                            ): selector.DateSelector(selector.DateSelectorConfig())
-                        }
-                    )
-
-            elif device_class == sensor.SensorDeviceClass.TIMESTAMP:
-                value_type = "datetime"
-                if val_default:
-                    _LOGGER.debug("val_default_value: %s", val_default_value)
-                    dt = value_to_type(val_default_value, value_type)
-                    if dt is not None and isinstance(dt, datetime.datetime):
-                        tz_offset = dt.strftime("%z")
-                        if tz_offset is None:
-                            tz_offset = "+0000"
-                        ts_val = dt.strftime("%Y-%m-%d %H:%M:%S")
-                    else:
-                        ts_val = None
-                        tz_offset = "+0000"
-                    _LOGGER.debug("ts_val: %s", ts_val)
-                    _LOGGER.debug("tz_offset: %s", tz_offset)
-                    sensor_options_page_2_schema = sensor_options_page_2_schema.extend(
-                        {
-                            vol.Optional(
-                                CONF_VALUE,
-                                default=ts_val,
-                            ): selector.DateTimeSelector(selector.DateTimeSelectorConfig()),
-                            vol.Optional(
-                                CONF_TZOFFSET,
-                                default=tz_offset,
-                            ): selector.TextSelector(selector.TextSelectorConfig()),
-                        }
-                    )
-                else:
-                    default_tzoffset = datetime.datetime.now(
-                        dt_util.get_time_zone(self.hass.config.time_zone)
-                    ).strftime("%z")
-                    if default_tzoffset is None:
-                        default_tzoffset = "+0000"
-                    _LOGGER.debug("default_tzoffset: %s", default_tzoffset)
-                    sensor_options_page_2_schema = sensor_options_page_2_schema.extend(
-                        {
-                            vol.Optional(
-                                CONF_VALUE,
-                            ): selector.DateTimeSelector(selector.DateTimeSelectorConfig()),
-                            vol.Optional(
-                                CONF_TZOFFSET,
-                                default=default_tzoffset,
-                            ): selector.TextSelector(selector.TextSelectorConfig()),
-                        }
-                    )
-            else:
-                value_type = "number"
-                if val_default:
-                    sensor_options_page_2_schema = sensor_options_page_2_schema.extend(
-                        {
-                            vol.Optional(
-                                CONF_VALUE,
-                                default=str(val_default_value),
-                            ): selector.TextSelector(selector.TextSelectorConfig())
-                        }
-                    )
-                else:
-                    sensor_options_page_2_schema = sensor_options_page_2_schema.extend(
-                        {
-                            vol.Optional(
-                                CONF_VALUE,
-                            ): selector.TextSelector(selector.TextSelectorConfig())
-                        }
-                    )
-        else:
-            sensor_state_class_select_list.extend(
-                selector.SelectOptionDict(label=str(el.name), value=str(el.value))
-                for el in sensor.SensorStateClass
-            )
-            value_type = "string"
-            if val_default:
-                sensor_options_page_2_schema = sensor_options_page_2_schema.extend(
-                    {
-                        vol.Optional(
-                            CONF_VALUE,
-                            default=val_default_value,
-                        ): selector.TextSelector(selector.TextSelectorConfig())
-                    }
-                )
-            else:
-                sensor_options_page_2_schema = sensor_options_page_2_schema.extend(
-                    {
-                        vol.Optional(
-                            CONF_VALUE,
-                        ): selector.TextSelector(selector.TextSelectorConfig())
-                    }
-                )
-
-        sensor_options_page_2_schema = sensor_options_page_2_schema.extend(
-            {
-                vol.Optional(
-                    CONF_ATTRIBUTES, default=self.config_entry.data.get(CONF_ATTRIBUTES)
-                ): selector.ObjectSelector(selector.ObjectSelectorConfig())
-            }
-        )
-        if len(sensor_state_class_select_list) > 1:
-            sensor_options_page_2_schema = sensor_options_page_2_schema.extend(
-                {
-                    vol.Optional(
-                        sensor.CONF_STATE_CLASS,
-                        default=(
-                            self.config_entry.data.get(sensor.CONF_STATE_CLASS, "None")
-                            if (
-                                self.config_entry.data.get(CONF_DEVICE_CLASS)
-                                == self.sensor_options_page_1.get(CONF_DEVICE_CLASS)
-                            )
-                            else "None"
-                        ),
-                    ): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=sensor_state_class_select_list,
-                            multiple=False,
-                            custom_value=False,
-                            mode=selector.SelectSelectorMode.DROPDOWN,
-                        )
-                    )
-                }
-            )
-        else:
-            self.sensor_options_page_1[sensor.CONF_STATE_CLASS] = None
-
-        if len(sensor_units_select_list) > 1:
-            sensor_options_page_2_schema = sensor_options_page_2_schema.extend(
-                {
-                    vol.Optional(
-                        CONF_UNIT_OF_MEASUREMENT,
-                        default=(
-                            self.config_entry.data.get(CONF_UNIT_OF_MEASUREMENT, "None")
-                            if (
-                                self.config_entry.data.get(CONF_DEVICE_CLASS)
-                                == self.sensor_options_page_1.get(CONF_DEVICE_CLASS)
-                            )
-                            else "None"
-                        ),
-                    ): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=sensor_units_select_list,
-                            multiple=False,
-                            custom_value=False,
-                            mode=selector.SelectSelectorMode.DROPDOWN,
-                        )
-                    )
-                }
-            )
-        else:
-            self.sensor_options_page_1[CONF_UNIT_OF_MEASUREMENT] = None
-
-        self.sensor_options_page_1.update({CONF_VALUE_TYPE: value_type})
-        return sensor_options_page_2_schema
+        return _sensor_details_schema(self.hass, self.sensor_options_page_1, self.config_entry.data)
 
     async def async_step_binary_sensor_options(
         self,
@@ -1765,23 +1250,13 @@ class VariableOptionsFlowHandler(OptionsFlow):
             ConfigFlowResult: An updated config entry, or the binary-sensor options form.
         """
         errors = {} if errors is None else errors
-        if user_input is not None:
-            _LOGGER.debug("[Binary Sensor Options] user_input: %s", user_input)
-            for m in dict(self.config_entry.data):
-                user_input.setdefault(m, self.config_entry.data[m])
-            if user_input.get(CONF_CLEAR_DEVICE_ID, False):
-                user_input.pop(CONF_DEVICE_ID, None)
-            user_input.pop(CONF_CLEAR_DEVICE_ID, None)
-            user_input.update({CONF_UPDATED: True})
-            _LOGGER.debug("[Binary Sensor Options] updated user_input: %s", user_input)
-
-            self.hass.config_entries.async_update_entry(
-                self.config_entry,
-                data=user_input,
-                options={},
-            )
-            await self.hass.config_entries.async_reload(self.config_entry.entry_id)
-            return self.async_create_entry(title="", data=user_input)
+        _check_attributes(user_input, errors)
+        if (
+            user_input is not None
+            and not errors
+            and await self._async_save_settings(user_input, errors)
+        ):
+            return self.async_create_entry(title="", data={})
 
         binary_sensor_options_schema = vol.Schema(
             {
@@ -1792,29 +1267,12 @@ class VariableOptionsFlowHandler(OptionsFlow):
                         if self.config_entry.data.get(CONF_VALUE) is not None
                         else "None"
                     ),
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=["None", "true", "false"],
-                        translation_key="boolean_options",
-                        multiple=False,
-                        custom_value=False,
-                        mode=selector.SelectSelectorMode.LIST,
-                    )
-                ),
-                vol.Optional(
-                    CONF_ATTRIBUTES, default=self.config_entry.data.get(CONF_ATTRIBUTES)
-                ): selector.ObjectSelector(selector.ObjectSelectorConfig()),
+                ): BINARY_VALUE_SELECTOR,
+                vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector(),
                 vol.Optional(
                     CONF_DEVICE_CLASS,
                     default=self.config_entry.data.get(CONF_DEVICE_CLASS, "None"),
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=BINARY_SENSOR_DEVICE_CLASS_SELECT_LIST,
-                        multiple=False,
-                        custom_value=False,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                ),
+                ): BINARY_CLASS_SELECTOR,
             }
         )
 
@@ -1858,19 +1316,13 @@ class VariableOptionsFlowHandler(OptionsFlow):
             }
         )
 
-        if self.config_entry.data.get(CONF_NAME) is None or self.config_entry.data.get(
-            CONF_NAME
-        ) == self.config_entry.data.get(CONF_VARIABLE_ID):
-            disp_name = self.config_entry.data.get(CONF_VARIABLE_ID)
-        else:
-            disp_name = (
-                f"{self.config_entry.data.get(CONF_NAME)} "
-                f"({self.config_entry.data.get(CONF_VARIABLE_ID)})"
-            )
+        disp_name = _display_name(self.config_entry.data)
 
         return self.async_show_form(
             step_id="binary_sensor_options",
-            data_schema=binary_sensor_options_schema,
+            data_schema=self.add_suggested_values_to_schema(
+                binary_sensor_options_schema, user_input or self.config_entry.data
+            ),
             errors=errors,
             description_placeholders={
                 "component_config_url": str(COMPONENT_CONFIG_URL),
@@ -1893,135 +1345,19 @@ class VariableOptionsFlowHandler(OptionsFlow):
             ConfigFlowResult: An updated config entry, or the device-tracker options form.
         """
         errors = {} if errors is None else errors
-        if user_input is not None:
-            _LOGGER.debug("[Device Tracker Options] user_input: %s", user_input)
-            for m in dict(self.config_entry.data):
-                user_input.setdefault(m, self.config_entry.data[m])
-            if user_input.get(CONF_CLEAR_DEVICE_ID, False):
-                user_input.pop(CONF_DEVICE_ID, None)
-            user_input.pop(CONF_CLEAR_DEVICE_ID, None)
-            user_input.update({CONF_UPDATED: True})
-            _LOGGER.debug("[Device Tracker Options] updated user_input: %s", user_input)
-
-            self.hass.config_entries.async_update_entry(
-                self.config_entry,
-                data=user_input,
-                options={},
-            )
-            await self.hass.config_entries.async_reload(self.config_entry.entry_id)
-            return self.async_create_entry(title="", data=user_input)
+        _check_attributes(user_input, errors)
+        if (
+            user_input is not None
+            and not errors
+            and await self._async_save_settings(user_input, errors)
+        ):
+            return self.async_create_entry(title="", data={})
 
         device_tracker_options_schema = vol.Schema(
             {
-                vol.Required(
-                    ATTR_LATITUDE, default=self.config_entry.data.get(ATTR_LATITUDE)
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=-90,
-                        max=90,
-                        step="any",
-                        unit_of_measurement="°",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Required(
-                    ATTR_LONGITUDE, default=self.config_entry.data.get(ATTR_LONGITUDE)
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=-180,
-                        max=180,
-                        step="any",
-                        unit_of_measurement="°",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-            }
-        )
-        if self.config_entry.data.get(ATTR_LOCATION_NAME) is None:
-            device_tracker_options_schema = device_tracker_options_schema.extend(
-                {
-                    vol.Optional(ATTR_LOCATION_NAME): cv.string,
-                }
-            )
-        else:
-            device_tracker_options_schema = device_tracker_options_schema.extend(
-                {
-                    vol.Optional(
-                        ATTR_LOCATION_NAME,
-                        default=self.config_entry.data.get(ATTR_LOCATION_NAME),
-                    ): cv.string,
-                }
-            )
-        if self.config_entry.data.get(ATTR_GPS_ACCURACY) is None:
-            device_tracker_options_schema = device_tracker_options_schema.extend(
-                {
-                    vol.Optional(ATTR_GPS_ACCURACY): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=1000000,
-                            step=1,
-                            unit_of_measurement="m",
-                            mode=selector.NumberSelectorMode.BOX,
-                        )
-                    ),
-                }
-            )
-        else:
-            device_tracker_options_schema = device_tracker_options_schema.extend(
-                {
-                    vol.Optional(
-                        ATTR_GPS_ACCURACY,
-                        default=self.config_entry.data.get(ATTR_GPS_ACCURACY),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=1000000,
-                            step=1,
-                            unit_of_measurement="m",
-                            mode=selector.NumberSelectorMode.BOX,
-                        )
-                    ),
-                }
-            )
-        if self.config_entry.data.get(ATTR_BATTERY_LEVEL) is None:
-            device_tracker_options_schema = device_tracker_options_schema.extend(
-                {
-                    vol.Optional(
-                        ATTR_BATTERY_LEVEL,
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=100,
-                            step=1,
-                            unit_of_measurement="%",
-                            mode=selector.NumberSelectorMode.BOX,
-                        )
-                    ),
-                }
-            )
-        else:
-            device_tracker_options_schema = device_tracker_options_schema.extend(
-                {
-                    vol.Optional(
-                        ATTR_BATTERY_LEVEL,
-                        default=self.config_entry.data.get(ATTR_BATTERY_LEVEL),
-                    ): selector.NumberSelector(
-                        selector.NumberSelectorConfig(
-                            min=0,
-                            max=100,
-                            step=1,
-                            unit_of_measurement="%",
-                            mode=selector.NumberSelectorMode.BOX,
-                        )
-                    ),
-                }
-            )
-
-        device_tracker_options_schema = device_tracker_options_schema.extend(
-            {
-                vol.Optional(
-                    CONF_ATTRIBUTES, default=self.config_entry.data.get(CONF_ATTRIBUTES)
-                ): selector.ObjectSelector(selector.ObjectSelectorConfig()),
+                **TRACKER_POSITION_FIELDS,
+                **TRACKER_DETAIL_FIELDS,
+                vol.Optional(CONF_ATTRIBUTES): selector.ObjectSelector(),
             }
         )
 
@@ -2065,19 +1401,13 @@ class VariableOptionsFlowHandler(OptionsFlow):
             }
         )
 
-        if self.config_entry.data.get(CONF_NAME) is None or self.config_entry.data.get(
-            CONF_NAME
-        ) == self.config_entry.data.get(CONF_VARIABLE_ID):
-            disp_name = self.config_entry.data.get(CONF_VARIABLE_ID)
-        else:
-            disp_name = (
-                f"{self.config_entry.data.get(CONF_NAME)} "
-                f"({self.config_entry.data.get(CONF_VARIABLE_ID)})"
-            )
+        disp_name = _display_name(self.config_entry.data)
 
         return self.async_show_form(
             step_id="device_tracker_options",
-            data_schema=device_tracker_options_schema,
+            data_schema=self.add_suggested_values_to_schema(
+                device_tracker_options_schema, user_input or self.config_entry.data
+            ),
             errors=errors,
             description_placeholders={
                 "component_config_url": str(COMPONENT_CONFIG_URL),
@@ -2090,7 +1420,7 @@ class VariableOptionsFlowHandler(OptionsFlow):
         user_input: dict[str, Any] | None = None,
         errors: dict[str, str] | None = None,
     ) -> ConfigFlowResult:
-        """Persist virtual-device metadata options and reload linked entities.
+        """Save virtual-device options after updating the registry successfully.
 
         Args:
             user_input (dict[str, Any] | None): Submitted device option fields, if any.
@@ -2106,19 +1436,21 @@ class VariableOptionsFlowHandler(OptionsFlow):
                 # extra validation here
                 if user_input.get(CONF_CONFIGURATION_URL, None):
                     cv.url(user_input.get(CONF_CONFIGURATION_URL))
-                for m in dict(self.config_entry.data):
-                    user_input.setdefault(m, self.config_entry.data[m])
-                _LOGGER.debug("[Device Options] updated user_input: %s", user_input)
+                changes = {**self.config_entry.data, **user_input}
+                updated = await update_device(self.hass, self.config_entry, changes)
             except vol.Invalid:
                 errors["base"] = "invalid_url"
+            except HomeAssistantError:
+                _LOGGER.exception("Could not update the Variable device")
+                errors["base"] = "update_failed"
             else:
-                self.hass.config_entries.async_update_entry(
-                    self.config_entry,
-                    data=user_input,
-                    options={},
-                )
-                await update_device(self.hass, self.config_entry, user_input)
-                return self.async_create_entry(title="", data=user_input)
+                if updated:
+                    self.hass.config_entries.async_update_entry(
+                        self.config_entry, data=changes, options={}
+                    )
+                    self.hass.data[DOMAIN][self.config_entry.entry_id] = changes
+                    return self.async_create_entry(title="", data={})
+                errors["base"] = "update_failed"
 
         device_options_schema = vol.Schema({})
 
@@ -2140,10 +1472,9 @@ class VariableOptionsFlowHandler(OptionsFlow):
                 device_options_schema = device_options_schema.extend(
                     {vol.Optional(option): cv.string}
                 )
-        _LOGGER.debug("[Device Options] self.config_entry.data: %s", self.config_entry.data)
         return self.async_show_form(
             step_id="device_options",
-            data_schema=device_options_schema,
+            data_schema=self.add_suggested_values_to_schema(device_options_schema, user_input),
             errors=errors,
             description_placeholders={
                 "component_config_url": str(COMPONENT_CONFIG_URL),

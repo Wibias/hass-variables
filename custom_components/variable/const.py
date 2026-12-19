@@ -2,7 +2,7 @@
 
 from homeassistant.const import Platform
 
-VERSION = "3.5.18"
+VERSION = "3.6.0"
 
 PLATFORM_NAME = "Variables+History"
 DOMAIN = "variable"
@@ -50,6 +50,7 @@ ATTR_IN_ZONES = "in_zones"
 ATTR_ENTITY = "entity"
 ATTR_NATIVE_UNIT_OF_MEASUREMENT = "native_unit_of_measurement"
 ATTR_SUGGESTED_UNIT_OF_MEASUREMENT = "suggested_unit_of_measurement"
+ATTR_REMOVE_ATTRIBUTES = "remove_attributes"
 ATTR_REPLACE_ATTRIBUTES = "replace_attributes"
 ATTR_VALUE = "value"
 ATTR_VARIABLE = "variable"

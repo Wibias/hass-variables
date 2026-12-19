@@ -10,6 +10,7 @@ import pytest
 
 from custom_components.variable.helpers import (
     merge_attribute_dict,
+    prepare_attribute_update,
     set_nested_attribute,
     to_num,
     value_to_type,
@@ -203,6 +204,90 @@ def test_merge_attribute_dict_deep_copies_without_mutating_inputs(
 
     assert updates == {"added": ["original"]}
     assert existing == existing_snapshot
+
+
+@pytest.mark.parametrize(
+    "payload", ["[bad", "[1, 2]", "items[bad]: 1", {"[0]": 2}, "1: value", {"": 2}]
+)
+def test_bad_attribute_replacement_is_ignored(payload: str | dict[str, int]) -> None:
+    """Keep attributes intact when a direct call supplies an invalid patch.
+
+    Args:
+        payload (str | dict[str, int]): Invalid YAML, mapping or list path.
+    """
+    data = {"attributes": payload, "replace_attributes": True, "remove_attributes": ["kept"]}
+    assert prepare_attribute_update({"kept": 1}, data, {}, "sensor.example") == (None, {})
+
+
+def test_remove_single_key_uses_the_entire_name() -> None:
+    """Never iterate a single attribute name as a sequence of keys in direct calls."""
+    updated, _ = prepare_attribute_update(
+        {"ab": 1, "a": 2, "b": 3}, {"remove_attributes": "ab"}, {}, "sensor.example"
+    )
+    assert updated == {"a": 2, "b": 3}
+
+
+def test_nested_updates_isolate_only_modified_containers() -> None:
+    """Preserve old published states and share unaffected branches across a batch."""
+    history = [
+        {"values": [[0], [1]], "room": "office"},
+        {"values": [[2], [3]], "room": "kitchen"},
+    ]
+    existing = {"history": history, "metadata": {"source": "initial"}}
+    original = copy.deepcopy(existing)
+    first = copy.deepcopy(history[0])
+    incoming = {"data": [9]}
+    changes = {
+        "history[1].values[0][0]": 42,
+        "history[1].room": "garden",
+        "history[1].extra": incoming,
+        "history[2].room": "hall",
+    }
+    updated, _ = prepare_attribute_update(existing, {"attributes": changes}, {}, "sensor.example")
+    incoming["data"].clear()
+
+    assert existing == original
+    assert updated is not None
+    samples = updated["history"]
+    assert samples == [
+        first,
+        {"values": [[42], [3]], "room": "garden", "extra": {"data": [9]}},
+        {"room": "hall"},
+    ]
+    assert samples[0] is history[0]
+    untouched = history[1]["values"]
+    assert isinstance(untouched, list)
+    assert samples[1]["values"][1] is untouched[1]
+    assert updated["metadata"] is existing["metadata"]
+
+    invalid = {"history[0].room": "changed", "history[bad]": 1}
+    rejected, _ = prepare_attribute_update(existing, {"attributes": invalid}, {}, "sensor.example")
+    assert rejected is None
+    assert existing == original
+
+
+def test_update_reuses_untouched_history_and_isolates_inputs() -> None:
+    """Skip history copies for state-only changes and unrelated top-level updates."""
+    history = [{"value": 10}]
+    existing = {"history": history}
+    entity_id = "sensor.example"
+    assert prepare_attribute_update(existing, {"value": 0}, {}, entity_id) == (None, {})
+    assert prepare_attribute_update(existing, {"replace_attributes": True}, {}, entity_id) == (
+        {},
+        {},
+    )
+    incoming = {"status": ["ok"]}
+    updated, _ = prepare_attribute_update(existing, {"attributes": incoming}, {}, entity_id)
+    assert updated is not None
+    assert updated["history"] is history
+    incoming["status"].clear()
+    assert updated["status"] == ["ok"]
+    nested, _ = prepare_attribute_update(
+        updated, {"attributes": "history[0].value: 20"}, {}, entity_id
+    )
+    assert nested is not None
+    assert nested["history"] == [{"value": 20}]
+    assert history == [{"value": 10}]
 
 
 class StringWrapper:
