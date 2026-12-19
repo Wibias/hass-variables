@@ -400,7 +400,6 @@ async def test_typed_sensor_flow_matrix(
     assert registry_entry is not None
     assert registry_entry.config_entry_id == result["result"].entry_id
 
-    # Reopen the stored settings without changing class, value or native unit.
     options = hass.config_entries.options
     result = await options.async_init(result["result"].entry_id)
     result = await options.async_configure(
