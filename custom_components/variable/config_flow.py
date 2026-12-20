@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 import datetime
 import logging
 import re
 from typing import Any
+from weakref import WeakValueDictionary
 
 from homeassistant.components import binary_sensor, sensor
 from homeassistant.components.device_tracker import TrackerEntity
@@ -1083,6 +1085,20 @@ class VariableOptionsFlowHandler(OptionsFlow):
             suggestions[ATTR_IN_ZONES] = entity.in_zones
         return schema, suggestions
 
+    def _sensor_suggestions(self, user_input: dict[str, Any] | None) -> dict[str, Any]:
+        """Use normalized selector defaults, keeping submitted values on a retry.
+
+        Args:
+            user_input (dict[str, Any] | None): Values from the sensor form, if submitted.
+
+        Returns:
+            dict[str, Any]: Submitted values or the saved custom attributes.
+        """
+        if user_input is not None:
+            return user_input
+        attributes = self.config_entry.data.get(CONF_ATTRIBUTES)
+        return {CONF_ATTRIBUTES: attributes} if attributes else {}
+
     async def _async_save_settings(self, changes: dict[str, Any], errors: dict[str, str]) -> bool:
         """Save settings, keeping the editable input separate from the persisted data.
 
@@ -1093,18 +1109,22 @@ class VariableOptionsFlowHandler(OptionsFlow):
         Returns:
             bool: Whether Home Assistant loaded the new settings.
         """
-        data = {**self.config_entry.data, **changes}
-        if data.pop(CONF_CLEAR_DEVICE_ID, False):
-            data.pop(CONF_DEVICE_ID, None)
-        if data.get(CONF_ENTITY_PLATFORM) in (Platform.SENSOR, Platform.BINARY_SENSOR):
-            data = _sensor_data(data)
-        data[CONF_UPDATED] = True
-        try:
-            await async_update_variable_entry(self.hass, self.config_entry, data)
-        except HomeAssistantError as err:
-            _LOGGER.warning("Unable to apply variable settings: %s", err)
-            errors["base"] = "reload_failed"
-            return False
+        locks: WeakValueDictionary[str, asyncio.Lock] = self.hass.data.setdefault(
+            f"{DOMAIN}_settings_locks", WeakValueDictionary()
+        )
+        async with locks.setdefault(self.config_entry.entry_id, asyncio.Lock()):
+            data = {**self.config_entry.data, **changes}
+            if data.pop(CONF_CLEAR_DEVICE_ID, False):
+                data.pop(CONF_DEVICE_ID, None)
+            if data.get(CONF_ENTITY_PLATFORM) in (Platform.SENSOR, Platform.BINARY_SENSOR):
+                data = _sensor_data(data)
+            data[CONF_UPDATED] = True
+            try:
+                await async_update_variable_entry(self.hass, self.config_entry, data)
+            except HomeAssistantError as err:
+                _LOGGER.warning("Unable to apply variable settings: %s", err)
+                errors["base"] = "reload_failed"
+                return False
         return True
 
     async def async_step_sensor_options(
@@ -1230,14 +1250,11 @@ class VariableOptionsFlowHandler(OptionsFlow):
         sensor_options_page_2_schema = self.build_sensor_options_page_2()
 
         disp_name = _display_name(self.config_entry.data)
-        suggestions = dict(user_input or {})
-        if user_input is None and self.config_entry.data.get(CONF_ATTRIBUTES):
-            suggestions[CONF_ATTRIBUTES] = self.config_entry.data[CONF_ATTRIBUTES]
 
         return self.async_show_form(
             step_id="sensor_options_page_2",
             data_schema=self.add_suggested_values_to_schema(
-                sensor_options_page_2_schema, suggestions
+                sensor_options_page_2_schema, self._sensor_suggestions(user_input)
             ),
             errors=errors,
             description_placeholders={
@@ -1337,7 +1354,7 @@ class VariableOptionsFlowHandler(OptionsFlow):
         return self.async_show_form(
             step_id="binary_sensor_options",
             data_schema=self.add_suggested_values_to_schema(
-                binary_sensor_options_schema, user_input or self.config_entry.data
+                binary_sensor_options_schema, self._sensor_suggestions(user_input)
             ),
             errors=errors,
             description_placeholders={

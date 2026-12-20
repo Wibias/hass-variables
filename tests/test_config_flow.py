@@ -1,5 +1,6 @@
 """Integration tests for the Variable config flow."""
 
+import asyncio
 import datetime
 import json
 from pathlib import Path
@@ -1173,6 +1174,71 @@ async def test_failed_options_reload_keeps_configuration(
     assert sensor_entry.data[CONF_VALUE] == "23"
 
 
+async def test_failed_options_reload_preserves_concurrent_save(
+    hass: HomeAssistant,
+    config_entry_factory: ConfigEntryFactory,
+) -> None:
+    """Keep a second save isolated from a failed reload in another open dialog.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting both options flows.
+        config_entry_factory (ConfigEntryFactory): Factory for the shared binary sensor.
+    """
+    entry = config_entry_factory(
+        {
+            CONF_ENTITY_PLATFORM: Platform.BINARY_SENSOR,
+            CONF_VARIABLE_ID: "concurrent_options",
+            CONF_VALUE: "true",
+            CONF_RESTORE: False,
+            CONF_YAML_VARIABLE: False,
+        }
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    options = hass.config_entries.options
+    flows = []
+    for _ in range(2):
+        result = await options.async_init(entry.entry_id)
+        result = await options.async_configure(
+            result["flow_id"], {"next_step_id": "binary_sensor_options"}
+        )
+        flows.append(result["flow_id"])
+
+    reload_entry = hass.config_entries.async_reload
+    attempts = 0
+
+    async def fail_first_reload(entry_id: str) -> bool:
+        """Let the other dialog submit its changes during the first reload.
+
+        Args:
+            entry_id (str): Entry being reloaded.
+
+        Returns:
+            bool: Whether Home Assistant loaded the settings.
+        """
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            await asyncio.sleep(0)
+            return False
+        return await reload_entry(entry_id)
+
+    with patch.object(hass.config_entries, "async_reload", side_effect=fail_first_reload):
+        first, second = await asyncio.gather(
+            options.async_configure(flows[0], {CONF_ATTRIBUTES: {"rejected": True}}),
+            options.async_configure(flows[1], {CONF_VALUE: "false"}),
+        )
+
+    await hass.async_block_till_done()
+    assert first["errors"] == {"base": "reload_failed"}
+    assert second["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.data[CONF_VALUE] == "false"
+    assert CONF_ATTRIBUTES not in entry.data
+    state = hass.states.get("binary_sensor.concurrent_options")
+    assert state is not None and state.state == "off"
+    assert "rejected" not in state.attributes
+
+
 async def test_sensor_options_flow_updates_entry_and_live_entity(
     hass: HomeAssistant,
     sensor_entry: ConfigEntry,
@@ -1341,6 +1407,7 @@ async def test_binary_sensor_legacy_unknown_selection(
             CONF_VARIABLE_ID: "legacy_unknown",
             CONF_VALUE: "None",
             CONF_DEVICE_CLASS: "None",
+            CONF_ATTRIBUTES: {"source": "legacy"},
             CONF_RESTORE: False,
             CONF_YAML_VARIABLE: False,
         }
@@ -1356,6 +1423,9 @@ async def test_binary_sensor_legacy_unknown_selection(
     assert schema is not None
     defaults = schema({})
     assert defaults[CONF_DEVICE_CLASS] == defaults[CONF_VALUE] == "none"
+    suggestions = _suggestions(result)
+    assert suggestions == {CONF_ATTRIBUTES: {"source": "legacy"}}
+    defaults.update(suggestions)
     result = await options.async_configure(result["flow_id"], user_input=defaults)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()

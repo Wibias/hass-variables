@@ -34,7 +34,8 @@ Home Assistant 2026.6.0 remains the minimum supported version.
 - Editing a tracker's position or restarting Home Assistant no longer turns an automatic GPS match into a manual zone override. Zero coordinates and battery levels are preserved.
 - Sensor edits use the native value and unit even when the dashboard converts them. Setup and settings now handle dates, timestamps, explicit UTC offsets, units and currency consistently. Sensor IDs and names such as `none` survive setup.
 - Incrementing and decrementing integer strings above 2⁵³ preserves integer precision. Invalid sensor values leave the icon unchanged.
-- Failed settings or YAML reloads restore the previous entry data and options before retrying. Editing a missing device reports an error without overwriting its settings.
+- Failed settings or YAML reloads restore the previous entry data and options before retrying. When two dialogs save the same variable, the second save waits until the first has finished or rolled back.
+- Older binary sensors with an unset value or device class now show the matching choices when you open settings. Editing a missing device reports an error without overwriting its settings.
 
 ### Performance
 
