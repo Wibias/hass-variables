@@ -1,0 +1,555 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "menu_options": {
+          "add_sensor": "Sensor hinzufügen",
+          "add_binary_sensor": "Binärsensor hinzufügen",
+          "add_device_tracker": "GPS-Tracker hinzufügen",
+          "add_device": "Gerät hinzufügen"
+        }
+      },
+      "add_sensor": {
+        "title": "Sensor hinzufügen",
+        "data": {
+          "name": "Name",
+          "variable_id": "Variablen-ID",
+          "icon": "Symbol",
+          "device_class": "Geräteklasse",
+          "device_id": "Gerät",
+          "restore": "Letzten Zustand beim Neustart wiederherstellen",
+          "force_update": "Auch unveränderte Werte erfassen",
+          "exclude_from_recorder": "Attribute vom Verlauf ausschließen"
+        },
+        "description": "Wähle eine kurze ID wie `licht_kueche`. Home Assistant bildet daraus die Entitäts-ID. [Mehr erfahren]({component_config_url})",
+        "data_description": {
+          "restore": "Deaktiviere diese Option, um bei jedem Neustart die Startwerte zu verwenden."
+        }
+      },
+      "sensor_page_2": {
+        "title": "Startwert festlegen",
+        "data": {
+          "value": "Startwert",
+          "tz_offset": "UTC-Versatz",
+          "attributes": "Startattribute",
+          "state_class": "Zustandsklasse",
+          "unit_of_measurement": "Maßeinheit"
+        },
+        "description": "**{disp_name}**\nDiese Werte gelten beim ersten Start und bei jedem Neustart ohne Wiederherstellung."
+      },
+      "add_binary_sensor": {
+        "title": "Binärsensor hinzufügen",
+        "data": {
+          "name": "Name",
+          "variable_id": "Variablen-ID",
+          "icon": "Symbol",
+          "value": "Startzustand",
+          "attributes": "Startattribute",
+          "device_class": "Geräteklasse",
+          "device_id": "Gerät",
+          "restore": "Letzten Zustand beim Neustart wiederherstellen",
+          "force_update": "Auch unveränderte Werte erfassen",
+          "exclude_from_recorder": "Attribute vom Verlauf ausschließen"
+        },
+        "description": "Wähle eine kurze ID wie `licht_kueche`. Home Assistant bildet daraus die Entitäts-ID. [Mehr erfahren]({component_config_url})",
+        "data_description": {
+          "restore": "Deaktiviere diese Option, um bei jedem Neustart die Startwerte zu verwenden."
+        }
+      },
+      "add_device_tracker": {
+        "title": "GPS-Tracker hinzufügen",
+        "data": {
+          "name": "Name",
+          "variable_id": "Variablen-ID",
+          "icon": "Symbol",
+          "latitude": "Breitengrad",
+          "longitude": "Längengrad",
+          "location_name": "Ortsbezeichnung (optional)",
+          "gps_accuracy": "GPS-Genauigkeit",
+          "battery_level": "Akkustand",
+          "attributes": "Startattribute",
+          "device_id": "Gerät",
+          "restore": "Letzten Zustand beim Neustart wiederherstellen",
+          "force_update": "Auch unveränderte Werte erfassen",
+          "exclude_from_recorder": "Attribute vom Verlauf ausschließen"
+        },
+        "description": "Wähle eine kurze ID wie `licht_kueche`. Home Assistant bildet daraus die Entitäts-ID. [Mehr erfahren]({component_config_url})",
+        "data_description": {
+          "location_name": "Nur zur Anzeige. GPS oder manuelle Zonen bestimmen den Zustand.",
+          "restore": "Deaktiviere diese Option, um bei jedem Neustart die Startwerte zu verwenden."
+        }
+      },
+      "add_device": {
+        "title": "Gerät hinzufügen",
+        "data": {
+          "name": "Name",
+          "configuration_url": "Konfigurations-URL",
+          "manufacturer": "Hersteller",
+          "hw_version": "Hardwareversion",
+          "model": "Modell",
+          "model_id": "Modell-ID",
+          "serial_number": "Seriennummer",
+          "sw_version": "Softwareversion"
+        },
+        "description": "Fasse zusammengehörige Variablen in einem Gerät zusammen. [Mehr erfahren]({component_config_url})"
+      }
+    },
+    "error": {
+      "invalid_value_type": "Prüfe das Format. Gib für eine Temperatur zum Beispiel 21.5 ein.",
+      "invalid_url": "Gib eine vollständige URL mit https:// oder http:// ein.",
+      "unknown": "Ein unerwarteter Fehler ist aufgetreten.",
+      "invalid_attributes": "Gib Schlüssel und Werte ein. Verwende für Listen eine Zahl wie in `verlauf[0]`."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "menu_options": {
+          "change_sensor_value": "Aktuellen Wert ändern",
+          "change_binary_sensor_value": "Aktuellen Zustand ändern",
+          "change_device_tracker_value": "Aktuelle Position ändern",
+          "sensor_options": "Einstellungen und Startwerte",
+          "binary_sensor_options": "Einstellungen und Startwerte",
+          "device_tracker_options": "Einstellungen und Startwerte",
+          "device_options": "Geräteeinstellungen"
+        }
+      },
+      "sensor_options": {
+        "title": "Sensoreinstellungen",
+        "data": {
+          "device_class": "Geräteklasse",
+          "device_id": "Gerät",
+          "clear_device_id": "Gerätezuordnung entfernen",
+          "restore": "Letzten Zustand beim Neustart wiederherstellen",
+          "force_update": "Auch unveränderte Werte erfassen",
+          "exclude_from_recorder": "Attribute vom Verlauf ausschließen"
+        },
+        "description": "**{disp_name}**\n[Anleitung]({component_config_url})",
+        "data_description": {
+          "restore": "Deaktiviere diese Option, um bei jedem Neustart die Startwerte zu verwenden."
+        }
+      },
+      "sensor_options_page_2": {
+        "title": "Startwert und Einheit",
+        "data": {
+          "value": "Startwert",
+          "tz_offset": "UTC-Versatz",
+          "attributes": "Startattribute",
+          "state_class": "Zustandsklasse",
+          "unit_of_measurement": "Maßeinheit"
+        },
+        "description": "**{disp_name}**\nDiese Werte gelten beim ersten Start und bei jedem Neustart ohne Wiederherstellung."
+      },
+      "change_sensor_value": {
+        "title": "Aktuellen Wert ändern",
+        "data": {
+          "value": "Aktueller Wert",
+          "tz_offset": "UTC-Versatz",
+          "attributes": "Eigene Attribute"
+        },
+        "description": "**{disp_name}**\nÄnderungen gelten sofort. Die Startwerte bleiben erhalten.",
+        "data_description": {
+          "attributes": "Gib Schlüssel und Werte ein. Mit '{}' löschst du alle eigenen Attribute."
+        }
+      },
+      "change_binary_sensor_value": {
+        "title": "Aktuellen Zustand ändern",
+        "data": {
+          "value": "Aktueller Zustand",
+          "attributes": "Eigene Attribute"
+        },
+        "description": "**{disp_name}**\nÄnderungen gelten sofort. Die Startwerte bleiben erhalten.",
+        "data_description": {
+          "attributes": "Gib Schlüssel und Werte ein. Mit '{}' löschst du alle eigenen Attribute."
+        }
+      },
+      "change_device_tracker_value": {
+        "title": "Aktuelle Position ändern",
+        "data": {
+          "latitude": "Breitengrad",
+          "longitude": "Längengrad",
+          "location_name": "Ortsbezeichnung (optional)",
+          "delete_location_name": "Ortsbezeichnung entfernen",
+          "in_zones": "Manuelle Zonen",
+          "delete_in_zones": "Manuelle Zonen löschen und GPS verwenden",
+          "gps_accuracy": "GPS-Genauigkeit",
+          "battery_level": "Akkustand",
+          "attributes": "Eigene Attribute"
+        },
+        "description": "**{disp_name}**\nAktueller Zustand · **{dt_state}**\nManuelle Zonen haben Vorrang vor den GPS-Koordinaten.",
+        "data_description": {
+          "attributes": "Gib Schlüssel und Werte ein. Mit '{}' löschst du alle eigenen Attribute.",
+          "location_name": "Nur zur Anzeige. GPS oder manuelle Zonen bestimmen den Zustand."
+        }
+      },
+      "binary_sensor_options": {
+        "title": "Binärsensor einrichten",
+        "data": {
+          "value": "Startzustand",
+          "attributes": "Startattribute",
+          "device_class": "Geräteklasse",
+          "device_id": "Gerät",
+          "clear_device_id": "Gerätezuordnung entfernen",
+          "restore": "Letzten Zustand beim Neustart wiederherstellen",
+          "force_update": "Auch unveränderte Werte erfassen",
+          "exclude_from_recorder": "Attribute vom Verlauf ausschließen"
+        },
+        "description": "**{disp_name}**\nDiese Werte gelten beim ersten Start und bei jedem Neustart ohne Wiederherstellung. [Anleitung]({component_config_url})",
+        "data_description": {
+          "restore": "Deaktiviere diese Option, um bei jedem Neustart die Startwerte zu verwenden."
+        }
+      },
+      "device_tracker_options": {
+        "title": "GPS-Tracker einrichten",
+        "data": {
+          "latitude": "Breitengrad",
+          "longitude": "Längengrad",
+          "location_name": "Ortsbezeichnung (optional)",
+          "gps_accuracy": "GPS-Genauigkeit",
+          "battery_level": "Akkustand",
+          "attributes": "Startattribute",
+          "device_id": "Gerät",
+          "clear_device_id": "Gerätezuordnung entfernen",
+          "restore": "Letzten Zustand beim Neustart wiederherstellen",
+          "force_update": "Auch unveränderte Werte erfassen",
+          "exclude_from_recorder": "Attribute vom Verlauf ausschließen"
+        },
+        "description": "**{disp_name}**\nDiese Werte gelten beim ersten Start und bei jedem Neustart ohne Wiederherstellung. [Anleitung]({component_config_url})",
+        "data_description": {
+          "location_name": "Nur zur Anzeige. GPS oder manuelle Zonen bestimmen den Zustand.",
+          "restore": "Deaktiviere diese Option, um bei jedem Neustart die Startwerte zu verwenden."
+        }
+      },
+      "device_options": {
+        "title": "Geräteeinstellungen",
+        "data": {
+          "name": "Name",
+          "configuration_url": "Konfigurations-URL",
+          "manufacturer": "Hersteller",
+          "hw_version": "Hardwareversion",
+          "model": "Modell",
+          "model_id": "Modell-ID",
+          "serial_number": "Seriennummer",
+          "sw_version": "Softwareversion"
+        },
+        "description": "**{disp_name}**\n[Anleitung]({component_config_url})"
+      }
+    },
+    "abort": {
+      "entity_not_found": "Diese Variable ist nicht verfügbar. Prüfe die Entität und öffne das Formular erneut.",
+      "unknown": "Ein unerwarteter Fehler ist aufgetreten.",
+      "yaml_variable": "Diese Variable wird über YAML verwaltet. Ändere die Konfiguration und lade die Integration neu.",
+      "yaml_update_error": "Der YAML-Sensor konnte nicht aktualisiert werden.",
+      "value_changed": "Variable aktualisiert."
+    },
+    "error": {
+      "invalid_value_type": "Prüfe das Format. Gib für eine Temperatur zum Beispiel 21.5 ein.",
+      "invalid_url": "Gib eine vollständige URL mit https:// oder http:// ein.",
+      "unknown": "Ein unerwarteter Fehler ist aufgetreten.",
+      "invalid_attributes": "Gib Schlüssel und Werte ein. Verwende für Listen eine Zahl wie in `verlauf[0]`.",
+      "update_failed": "Die Variable konnte nicht aktualisiert werden. Prüfe, ob die Entität verfügbar ist, und versuche es erneut.",
+      "reload_failed": "Die bisherigen Einstellungen wurden wiederhergestellt. Prüfe das Protokoll und versuche es erneut."
+    }
+  },
+  "selector": {
+    "boolean_options": {
+      "options": {
+        "none": "Unbekannt",
+        "true": "Ein",
+        "false": "Aus"
+      }
+    },
+    "sensor_device_class": {
+      "options": {
+        "none": "Keine Geräteklasse",
+        "absolute_humidity": "Absolute Luftfeuchtigkeit",
+        "apparent_power": "Scheinleistung",
+        "aqi": "Luftqualitätsindex (AQI)",
+        "area": "Fläche",
+        "atmospheric_pressure": "Luftdruck",
+        "battery": "Akkustand",
+        "blood_glucose_concentration": "Blutzucker",
+        "carbon_dioxide": "Kohlendioxid (CO₂)",
+        "carbon_monoxide": "Kohlenmonoxid (CO)",
+        "conductivity": "Leitfähigkeit",
+        "current": "Stromstärke",
+        "data_rate": "Datenrate",
+        "data_size": "Datenmenge",
+        "date": "Datum",
+        "distance": "Entfernung",
+        "duration": "Dauer",
+        "energy": "Energie",
+        "energy_distance": "Energie pro Strecke",
+        "energy_storage": "Gespeicherte Energie",
+        "frequency": "Frequenz",
+        "gas": "Gasverbrauch",
+        "humidity": "Luftfeuchtigkeit",
+        "illuminance": "Beleuchtungsstärke",
+        "irradiance": "Bestrahlungsstärke",
+        "moisture": "Feuchtigkeit",
+        "monetary": "Geldbetrag",
+        "nitrogen_dioxide": "Stickstoffdioxid (NO₂)",
+        "nitrogen_monoxide": "Stickstoffmonoxid (NO)",
+        "nitrous_oxide": "Lachgas (N₂O)",
+        "ozone": "Ozon",
+        "ph": "pH-Wert",
+        "pm1": "Feinstaub (PM1)",
+        "pm10": "Feinstaub (PM10)",
+        "pm25": "Feinstaub (PM2,5)",
+        "pm4": "Feinstaub (PM4)",
+        "power": "Leistung",
+        "power_factor": "Leistungsfaktor",
+        "precipitation": "Niederschlag",
+        "precipitation_intensity": "Niederschlagsintensität",
+        "pressure": "Druck",
+        "radon": "Radon",
+        "reactive_energy": "Blindenergie",
+        "reactive_power": "Blindleistung",
+        "signal_strength": "Signalstärke",
+        "sound_pressure": "Schalldruck",
+        "speed": "Geschwindigkeit",
+        "sulphur_dioxide": "Schwefeldioxid (SO₂)",
+        "temperature": "Temperatur",
+        "temperature_delta": "Temperaturdifferenz",
+        "timestamp": "Zeitstempel",
+        "uptime": "Betriebszeit",
+        "volatile_organic_compounds": "Flüchtige organische Verbindungen (VOC)",
+        "volatile_organic_compounds_parts": "VOC-Konzentration (ppm oder ppb)",
+        "voltage": "Spannung",
+        "volume": "Volumen",
+        "volume_flow_rate": "Volumenstrom",
+        "volume_storage": "Gespeichertes Volumen",
+        "water": "Wasserverbrauch",
+        "weight": "Gewicht",
+        "wind_direction": "Windrichtung",
+        "wind_speed": "Windgeschwindigkeit"
+      }
+    },
+    "binary_sensor_device_class": {
+      "options": {
+        "none": "Keine Geräteklasse",
+        "battery": "Batterie schwach",
+        "battery_charging": "Akku wird geladen",
+        "carbon_monoxide": "Kohlenmonoxid",
+        "cold": "Kälte",
+        "connectivity": "Verbindung",
+        "door": "Tür",
+        "garage_door": "Garagentor",
+        "gas": "Gas",
+        "glass_break": "Glasbruch",
+        "heat": "Hitze",
+        "light": "Licht",
+        "lock": "Schloss",
+        "moisture": "Feuchtigkeit",
+        "motion": "Bewegung",
+        "moving": "In Bewegung",
+        "occupancy": "Belegung",
+        "opening": "Öffnung",
+        "plug": "Stecker",
+        "power": "Stromversorgung",
+        "presence": "Anwesenheit",
+        "problem": "Problem",
+        "running": "In Betrieb",
+        "safety": "Sicherheit",
+        "smoke": "Rauch",
+        "sound": "Geräusch",
+        "tamper": "Manipulation",
+        "update": "Update verfügbar",
+        "vibration": "Vibration",
+        "window": "Fenster"
+      }
+    },
+    "state_class": {
+      "options": {
+        "none": "Keine Zustandsklasse",
+        "measurement": "Messwert",
+        "measurement_angle": "Winkelmessung",
+        "total": "Gesamtwert",
+        "total_increasing": "Steigender Gesamtwert"
+      }
+    },
+    "unit": {
+      "options": {
+        "none": "Keine Einheit"
+      }
+    }
+  },
+  "services": {
+    "update_sensor": {
+      "name": "Sensor aktualisieren",
+      "description": "Ändert den Wert oder die Attribute eines Sensors.",
+      "fields": {
+        "value": {
+          "name": "Wert",
+          "description": "Gib den Wert in der ursprünglichen Einheit des Sensors ein. Er muss zur Geräteklasse passen."
+        },
+        "attributes": {
+          "name": "Attribute",
+          "description": "Gib Schlüssel und Werte ein. Andere Attribute bleiben standardmäßig erhalten."
+        },
+        "replace_attributes": {
+          "name": "Attribute ersetzen",
+          "description": "Entfernt vor der Änderung alle eigenen Attribute. Lass das Attributfeld leer, um alle zu löschen."
+        },
+        "remove_attributes": {
+          "name": "Attribute entfernen",
+          "description": "Entfernt die angegebenen Schlüssel nach der Aktualisierung. Gib je Eintrag einen vollständigen Namen der obersten Ebene ein."
+        }
+      }
+    },
+    "update_binary_sensor": {
+      "name": "Binärsensor aktualisieren",
+      "description": "Ändert den Zustand oder die Attribute eines Binärsensors.",
+      "fields": {
+        "value": {
+          "name": "Zustand",
+          "description": "Wähle Ein, Aus oder Unbekannt."
+        },
+        "attributes": {
+          "name": "Attribute",
+          "description": "Gib Schlüssel und Werte ein. Andere Attribute bleiben standardmäßig erhalten."
+        },
+        "replace_attributes": {
+          "name": "Attribute ersetzen",
+          "description": "Entfernt vor der Änderung alle eigenen Attribute. Lass das Attributfeld leer, um alle zu löschen."
+        },
+        "remove_attributes": {
+          "name": "Attribute entfernen",
+          "description": "Entfernt die angegebenen Schlüssel nach der Aktualisierung. Gib je Eintrag einen vollständigen Namen der obersten Ebene ein."
+        }
+      }
+    },
+    "update_device_tracker": {
+      "name": "GPS-Tracker aktualisieren",
+      "description": "Ändert die Position, die Zonen oder die Attribute eines Trackers.",
+      "fields": {
+        "latitude": {
+          "name": "Breitengrad",
+          "description": "Breitengrad der neuen Position."
+        },
+        "longitude": {
+          "name": "Längengrad",
+          "description": "Längengrad der neuen Position."
+        },
+        "in_zones": {
+          "name": "Zonen",
+          "description": "Wähle die Zonen aus, in denen sich der Tracker befindet. Sie haben Vorrang vor den GPS-Koordinaten."
+        },
+        "delete_in_zones": {
+          "name": "Manuelle Zonen löschen",
+          "description": "Nutzt wieder die GPS-Koordinaten. Ohne Position gilt der Tracker als abwesend."
+        },
+        "location_name": {
+          "name": "Ortsbezeichnung (veraltet)",
+          "description": "Dient nur zur Anzeige. GPS und Zonen bestimmen den Zustand."
+        },
+        "delete_location_name": {
+          "name": "Ortsbezeichnung entfernen",
+          "description": "Löscht die Bezeichnung und behält die Position bei."
+        },
+        "gps_accuracy": {
+          "name": "GPS-Genauigkeit",
+          "description": "Genauigkeit der Position in Metern."
+        },
+        "battery_level": {
+          "name": "Akkustand",
+          "description": "Aktueller Ladestand in Prozent."
+        },
+        "attributes": {
+          "name": "Attribute",
+          "description": "Gib Schlüssel und Werte ein. Andere Attribute bleiben standardmäßig erhalten."
+        },
+        "replace_attributes": {
+          "name": "Attribute ersetzen",
+          "description": "Entfernt vor der Änderung alle eigenen Attribute. Lass das Attributfeld leer, um alle zu löschen."
+        },
+        "remove_attributes": {
+          "name": "Attribute entfernen",
+          "description": "Entfernt die angegebenen Schlüssel nach der Aktualisierung. Gib je Eintrag einen vollständigen Namen der obersten Ebene ein."
+        }
+      }
+    },
+    "increment_sensor": {
+      "name": "Sensorwert erhöhen",
+      "description": "Addiert einen Betrag zum aktuellen Wert.",
+      "fields": {
+        "value_delta": {
+          "name": "Betrag",
+          "description": "Die Vorgabe ist 1. Dezimalzahlen sind möglich."
+        }
+      }
+    },
+    "decrement_sensor": {
+      "name": "Sensorwert verringern",
+      "description": "Zieht einen Betrag vom aktuellen Wert ab.",
+      "fields": {
+        "value_delta": {
+          "name": "Betrag",
+          "description": "Die Vorgabe ist 1. Dezimalzahlen sind möglich."
+        }
+      }
+    },
+    "toggle_binary_sensor": {
+      "name": "Binärsensor umschalten",
+      "description": "Wechselt zwischen Ein und Aus. Ein unbekannter Zustand bleibt unbekannt.",
+      "fields": {
+        "attributes": {
+          "name": "Attribute",
+          "description": "Gib Schlüssel und Werte ein. Andere Attribute bleiben standardmäßig erhalten."
+        },
+        "replace_attributes": {
+          "name": "Attribute ersetzen",
+          "description": "Entfernt vor der Änderung alle eigenen Attribute. Lass das Attributfeld leer, um alle zu löschen."
+        },
+        "remove_attributes": {
+          "name": "Attribute entfernen",
+          "description": "Entfernt die angegebenen Schlüssel nach der Aktualisierung. Gib je Eintrag einen vollständigen Namen der obersten Ebene ein."
+        }
+      }
+    },
+    "set_variable": {
+      "name": "Variable setzen (veraltet)",
+      "description": "Aktualisiert einen Sensor über seine Variablen-ID. Verwende für neue Automationen die Aktion „Sensor aktualisieren“.",
+      "fields": {
+        "variable": {
+          "name": "Variablen-ID",
+          "description": "Gib die ID der Sensorvariable ein."
+        },
+        "value": {
+          "name": "Wert",
+          "description": "Gib den Wert in der ursprünglichen Einheit des Sensors ein. Er muss zur Geräteklasse passen."
+        },
+        "attributes": {
+          "name": "Attribute",
+          "description": "Gib Schlüssel und Werte ein. Andere Attribute bleiben standardmäßig erhalten."
+        },
+        "replace_attributes": {
+          "name": "Attribute ersetzen",
+          "description": "Entfernt vor der Änderung alle eigenen Attribute. Lass das Attributfeld leer, um alle zu löschen."
+        }
+      }
+    },
+    "set_entity": {
+      "name": "Entität setzen (veraltet)",
+      "description": "Aktualisiert einen Sensor über seine Entitäts-ID. Verwende für neue Automationen die Aktion „Sensor aktualisieren“.",
+      "fields": {
+        "entity": {
+          "name": "Entität",
+          "description": "Wähle den Sensor aus, den du aktualisieren möchtest."
+        },
+        "value": {
+          "name": "Wert",
+          "description": "Gib den Wert in der ursprünglichen Einheit des Sensors ein. Er muss zur Geräteklasse passen."
+        },
+        "attributes": {
+          "name": "Attribute",
+          "description": "Gib Schlüssel und Werte ein. Andere Attribute bleiben standardmäßig erhalten."
+        },
+        "replace_attributes": {
+          "name": "Attribute ersetzen",
+          "description": "Entfernt vor der Änderung alle eigenen Attribute. Lass das Attributfeld leer, um alle zu löschen."
+        }
+      }
+    }
+  }
+}

@@ -51,6 +51,7 @@ from .const import (
     SERVICE_UPDATE_SENSOR,
 )
 from .device import create_device, remove_device
+from .helpers import async_update_variable_entry
 
 # Home Assistant before 2026.8 lacks this helper; type checking those releases needs the ignore.
 try:
@@ -189,7 +190,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             sorted(update_sensor_data),
         )
         await hass.services.async_call(
-            DOMAIN, SERVICE_UPDATE_SENSOR, service_data=update_sensor_data
+            DOMAIN,
+            SERVICE_UPDATE_SENSOR,
+            service_data=update_sensor_data,
+            blocking=True,
+            context=call.context,
         )
 
     async def _async_reload_service_handler(service: ServiceCall) -> None:
@@ -309,47 +314,6 @@ async def _async_dispatch_yaml_lifecycle(
     return None
 
 
-async def _async_update_yaml_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    variable_id: str,
-    yaml_data: Mapping[str, object],
-) -> None:
-    """Apply YAML data and restore the prior entry when reload is rejected.
-
-    Args:
-        hass (HomeAssistant): Home Assistant instance that hosts the integration.
-        entry (ConfigEntry): YAML-owned config entry being updated.
-        variable_id (str): YAML variable identifier used in diagnostics.
-        yaml_data (Mapping[str, object]): Replacement data built from the current YAML.
-
-    Raises:
-        HomeAssistantError: If Home Assistant rejects the updated entry reload.
-    """
-    previous_data = copy.deepcopy(dict(entry.data))
-    hass.config_entries.async_update_entry(entry, data=yaml_data)
-    if await hass.config_entries.async_reload(entry.entry_id) is not False:
-        return
-
-    hass.config_entries.async_update_entry(entry, data=previous_data)
-    try:
-        rollback_ok = await hass.config_entries.async_reload(entry.entry_id)
-    except HomeAssistantError:
-        _LOGGER.exception(
-            "[YAML] Error reloading %s after restoring its prior config-entry data",
-            variable_id,
-        )
-    else:
-        if rollback_ok is False:
-            _LOGGER.error(
-                "[YAML] Reload returned false for %s after restoring its prior config-entry data",
-                variable_id,
-            )
-    raise HomeAssistantError(
-        f"Failed to reload YAML variable {variable_id}; restored its prior configuration"
-    )
-
-
 async def _async_reconcile_yaml(
     hass: HomeAssistant,
     config: ConfigType,
@@ -424,7 +388,7 @@ async def _async_reconcile_yaml(
                 yaml_data = _yaml_entry_data(var, var_fields)
                 await _async_dispatch_yaml_lifecycle(
                     hass,
-                    _async_update_yaml_entry(hass, entry, var, yaml_data),
+                    async_update_variable_entry(hass, entry, yaml_data),
                     wait_for_completion,
                 )
 
@@ -521,20 +485,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.config_entries.async_update_entry(entry, data=yaml_data, options={})
 
     # UI-driven option changes only; YAML entries are managed via _async_process_yaml.
-    if not entry.data.get(CONF_YAML_VARIABLE, False):
-
-        async def _async_on_entry_update(hass: HomeAssistant, entry: ConfigEntry) -> None:
-            """Handle a config entry update.
-
-            Args:
-                hass (HomeAssistant): Home Assistant instance hosting the integration.
-                entry (ConfigEntry): Updated config entry.
-            """
-            _LOGGER.debug("Config entry updated: %s", entry.data.get(CONF_VARIABLE_ID))
-            await hass.config_entries.async_reload(entry.entry_id)
-
-        entry.async_on_unload(entry.add_update_listener(_async_on_entry_update))
-
+    # The flow awaits the reload directly. An update listener would also reload
+    # for internal flag resets and the options flow's own completion.
     hass.data.setdefault(DOMAIN, {})
     hass_data = dict(entry.data)
     hass.data[DOMAIN][entry.entry_id] = hass_data

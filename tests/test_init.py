@@ -20,7 +20,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     Platform,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er, helper_integration
 from homeassistant.setup import async_setup_component
@@ -29,6 +29,7 @@ import pytest
 from custom_components.variable.const import (
     ATTR_ATTRIBUTES,
     ATTR_ENTITY,
+    ATTR_REMOVE_ATTRIBUTES,
     ATTR_REPLACE_ATTRIBUTES,
     ATTR_VARIABLE,
     CONF_ATTRIBUTES,
@@ -45,6 +46,174 @@ from custom_components.variable.const import (
     DOMAIN,
 )
 from tests.types import ConfigEntryFactory
+
+
+@pytest.mark.parametrize(
+    ("platform", "action", "initial", "update", "expected"),
+    [
+        pytest.param(Platform.SENSOR, "update_sensor", 12, {"value": 0}, "0", id="sensor"),
+        pytest.param(
+            Platform.BINARY_SENSOR,
+            "update_binary_sensor",
+            "true",
+            {"value": "false"},
+            "off",
+            id="binary",
+        ),
+        pytest.param(
+            Platform.BINARY_SENSOR,
+            "toggle_binary_sensor",
+            "true",
+            {},
+            "off",
+            id="toggle",
+        ),
+        pytest.param(
+            Platform.DEVICE_TRACKER,
+            "update_device_tracker",
+            None,
+            {"battery_level": 0},
+            None,
+            id="tracker",
+        ),
+    ],
+)
+async def test_invalid_replacement_preserves_attributes(
+    hass: HomeAssistant,
+    config_entry_factory: ConfigEntryFactory,
+    platform: Platform,
+    action: str,
+    initial: int | str | None,
+    update: dict[str, int | str],
+    expected: str | None,
+) -> None:
+    """Reject malformed attribute batches but still apply independent state updates.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the variable.
+        config_entry_factory (ConfigEntryFactory): Factory for the selected platform.
+        platform (Platform): Variable entity type.
+        action (str): Registered action to invoke.
+        initial (int | str | None): Initial value for sensors.
+        update (dict[str, int | str]): Independent update to the value or battery.
+        expected (str | None): Expected sensor state, or None for a tracker.
+    """
+    entity_id = f"{platform}.history_guard"
+    entry = config_entry_factory(
+        {
+            CONF_ENTITY_PLATFORM: platform,
+            CONF_VARIABLE_ID: "history_guard",
+            CONF_YAML_VARIABLE: False,
+            CONF_RESTORE: False,
+            CONF_VALUE: initial,
+            CONF_ICON: "mdi:history",
+            CONF_ATTRIBUTES: {"history": [{"value": 12}]},
+            ATTR_LATITUDE: 40.0,
+            ATTR_LONGITUDE: 7.0,
+            ATTR_BATTERY_LEVEL: 84,
+        }
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    await hass.services.async_call(
+        DOMAIN,
+        action,
+        {
+            "entity_id": [entity_id],
+            **update,
+            ATTR_REPLACE_ATTRIBUTES: True,
+            ATTR_ATTRIBUTES: {CONF_ICON: "mdi:pen", "new": True, "history[bad]": 42},
+        },
+        blocking=True,
+    )
+
+    state = hass.states.get(entity_id)
+    assert state is not None
+    if expected is not None:
+        assert state.state == expected
+    else:
+        assert state.attributes[ATTR_BATTERY_LEVEL] == 0
+    assert state.attributes.get("history") == [{"value": 12}]
+    assert state.attributes[CONF_ICON] == "mdi:history"
+    assert "new" not in state.attributes
+
+
+@pytest.mark.parametrize(
+    ("platform", "action"),
+    [
+        (Platform.SENSOR, "update_sensor"),
+        (Platform.BINARY_SENSOR, "update_binary_sensor"),
+        (Platform.BINARY_SENSOR, "toggle_binary_sensor"),
+        (Platform.DEVICE_TRACKER, "update_device_tracker"),
+    ],
+)
+async def test_remove_custom_attributes(
+    hass: HomeAssistant,
+    config_entry_factory: ConfigEntryFactory,
+    platform: Platform,
+    action: str,
+) -> None:
+    """Remove literal top-level keys without rewriting unrelated state.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the variable.
+        config_entry_factory (ConfigEntryFactory): Factory for the selected platform.
+        platform (Platform): Variable entity type.
+        action (str): Registered action to invoke.
+    """
+    entity_id = f"{platform}.selective"
+    entry = config_entry_factory(
+        {
+            CONF_ENTITY_PLATFORM: platform,
+            CONF_VARIABLE_ID: "selective",
+            CONF_YAML_VARIABLE: False,
+            CONF_RESTORE: True,
+            CONF_ICON: "mdi:history",
+            CONF_ATTRIBUTES: {"keep": [1], "literal.name": 2, "obsolete": 3},
+            ATTR_LATITUDE: 40.0,
+            ATTR_LONGITUDE: 7.0,
+        }
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    before = hass.states.get(entity_id)
+    assert before is not None
+
+    await hass.services.async_call(
+        DOMAIN,
+        action,
+        {
+            "entity_id": [entity_id],
+            ATTR_ATTRIBUTES: {"keep[1]": 4, "obsolete": 5},
+            ATTR_REMOVE_ATTRIBUTES: ["obsolete", "missing", CONF_ICON],
+        },
+        blocking=True,
+    )
+    await hass.services.async_call(
+        DOMAIN,
+        action,
+        {"entity_id": [entity_id], ATTR_REMOVE_ATTRIBUTES: "literal.name"},
+        blocking=True,
+    )
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.attributes["keep"] == [1, 4]
+    assert state.attributes[CONF_ICON] == "mdi:history"
+    assert "obsolete" not in state.attributes
+    assert "literal.name" not in state.attributes
+    assert before.attributes["keep"] == [1]
+    assert before.attributes["obsolete"] == 3
+    assert before.attributes["literal.name"] == 2
+
+    await hass.services.async_call(
+        DOMAIN, action, {"entity_id": [entity_id], ATTR_REMOVE_ATTRIBUTES: ["keep"]}, blocking=True
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    restored = hass.states.get(entity_id)
+    assert restored is not None
+    assert {"keep", "obsolete", "literal.name"}.isdisjoint(restored.attributes)
 
 
 async def test_yaml_explicit_name_precedes_friendly_name_attribute(
@@ -1231,6 +1400,7 @@ async def test_legacy_set_variable_and_set_entity_update_sensor(
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
+    context = Context()
     with caplog.at_level("DEBUG", logger="custom_components.variable"):
         await hass.services.async_call(
             DOMAIN,
@@ -1242,11 +1412,13 @@ async def test_legacy_set_variable_and_set_entity_update_sensor(
                 ATTR_REPLACE_ATTRIBUTES: True,
             },
             blocking=True,
+            context=context,
         )
     set_variable_state = hass.states.get("sensor.legacy_counter")
     assert set_variable_state is not None
     assert set_variable_state.state == "0"
     assert set_variable_state.attributes["source"] == "private-legacy-attribute"
+    assert set_variable_state.context.id == context.id
     integration_logs = "\n".join(
         record.getMessage()
         for record in caplog.records
@@ -1365,6 +1537,11 @@ async def test_yaml_reload_exits_when_yaml_config_unavailable(
 
 
 @pytest.mark.parametrize(
+    "update_failure",
+    [False, HomeAssistantError("initial reload rejected")],
+    ids=["false", "raises"],
+)
+@pytest.mark.parametrize(
     ("rollback_failure", "log_fragment"),
     [
         pytest.param(
@@ -1381,6 +1558,7 @@ async def test_yaml_reload_exits_when_yaml_config_unavailable(
 )
 async def test_yaml_reload_reports_failed_rollback_reload(
     hass: HomeAssistant,
+    update_failure: bool | HomeAssistantError,
     rollback_failure: bool | HomeAssistantError,
     log_fragment: str,
     caplog: pytest.LogCaptureFixture,
@@ -1389,6 +1567,7 @@ async def test_yaml_reload_reports_failed_rollback_reload(
 
     Args:
         hass (HomeAssistant): Home Assistant instance that hosts the integration.
+        update_failure (bool | HomeAssistantError): Failure reported for the user edit.
         rollback_failure (bool | HomeAssistantError): Second reload outcome that should be logged.
         log_fragment (str): Expected log text for the rollback failure mode.
         caplog (pytest.LogCaptureFixture): Pytest fixture capturing log output.
@@ -1413,29 +1592,7 @@ async def test_yaml_reload_reports_failed_rollback_reload(
     )
     previous_data = dict(entry.data)
     entity_id = f"sensor.{variable_id}"
-    call_count = 0
-
-    async def fail_update_then_rollback(
-        entry_id: str,
-    ) -> bool:
-        """Reject the updated reload, then fail the rollback reload.
-
-        Args:
-            entry_id (str): Config entry identifier passed by Home Assistant.
-
-        Returns:
-            bool: False when Home Assistant reports a rejected reload.
-
-        Raises:
-            rollback_failure: The parameterized Home Assistant rollback error.
-        """
-        nonlocal call_count
-        call_count += 1
-        if call_count == 1:
-            return False
-        if isinstance(rollback_failure, HomeAssistantError):
-            raise rollback_failure
-        return False
+    fail_update_then_rollback = AsyncMock(side_effect=[update_failure, rollback_failure])
 
     rejected_config = {
         DOMAIN: {
@@ -1461,7 +1618,7 @@ async def test_yaml_reload_reports_failed_rollback_reload(
     ):
         await hass.services.async_call(DOMAIN, SERVICE_RELOAD, blocking=True)
 
-    assert call_count == 2
+    assert fail_update_then_rollback.await_count == 2
     assert log_fragment in caplog.text
     current_entry = hass.config_entries.async_get_entry(entry.entry_id)
     assert current_entry is not None

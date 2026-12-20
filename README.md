@@ -18,6 +18,8 @@ A Home Assistant Integration to declare and set/update variables.
 
 Requires Home Assistant 2026.6 or later.
 
+See the [changelog](CHANGELOG.md) for upgrade notes and performance measurements.
+
 ## Installation
 
 1. Ensure that [HACS](https://hacs.xyz/) is installed
@@ -36,7 +38,11 @@ Requires Home Assistant 2026.6 or later.
 2. Add your configuration ([see Configuration Options below](#configuration-options))
 3. Click `Submit`
 * Repeat as needed to create additional `Variables+History` sensors
-* Options can be changed for existing `Variables+History` sensors in Home Assistant Integrations by selecting `Configure` under the desired `Variables+History` sensor.
+
+Open **Configure** on an existing variable to choose what to change.
+
+- **Edit current value**, **Edit current state** or **Edit current position** applies changes immediately. Enter sensor values in the native unit shown in the dialog, even if your dashboard uses a different unit. The custom attributes editor replaces the submitted mapping. Enter `{}` to clear it.
+- **Settings and initial values** changes the configuration. Initial values apply on first use and whenever **Restore last state on restart** is off. For YAML variables, edit the configuration file and reload the integration.
 
 ## Configuration Options
 
@@ -50,11 +56,11 @@ Requires Home Assistant 2026.6 or later.
 | `Variable ID`           | `Yes`    |                | The desired id of the new sensor (ex. `test_variable` would create an entity_id of `sensor.test_variable`)                      |
 | `Name`                  | `No`     |                | Friendly name of the variable sensor                                                                                            |
 | `Icon`                  | `No`     | `mdi:variable` | Icon of the Variable                                                                                                            |
-| `Initial Value`         | `No`     |                | Initial value/state of the variable. If `Restore on Restart` is `False`, the variable will reset to this value on every restart |
-| `Initial Attributes`    | `No`     |                | Initial attributes of the variable. If `Restore on Restart` is `False`, the variable will reset to this value on every restart  |
-| `Restore on Restart`    | `No`     | `True`         | If `True` will restore previous value on restart. If `False`, will reset to `Initial Value` and `Initial Attributes` on restart |
-| `Force Update`          | `No`     | `False`        | Variable's `last_updated` time will change with any service calls to update the variable even if the value does not change      |
-| `Exclude from Recorder` | `No`     | `False`        | Excludes attributes from Recorder while preserving state history. Enable for Variables with large attributes to prevent Recorder Errors. |
+| `Initial value` | `No` | | Starting value in the configured unit. |
+| `Initial attributes` | `No` | | Starting custom attributes as key-value pairs. |
+| `Restore last state on restart` | `No` | `True` | Restore the last state and attributes. Turn this off to use the initial settings on every restart. |
+| `Record unchanged values` | `No` | `False` | Fire an update even if the state and attributes stay the same. |
+| `Exclude attributes from history` | `No` | `False` | Keep state history while excluding large attributes from Recorder. |
 
 </details>
 
@@ -66,11 +72,11 @@ Requires Home Assistant 2026.6 or later.
 | `Variable ID`           | `Yes`    |                | The desired id of the new binary sensor (ex. `test_variable` would create an entity_id of `binary_sensor.test_variable`)                       |
 | `Name`                  | `No`     |                | Friendly name of the variable binary sensor                                                                                                    |
 | `Icon`                  | `No`     | `mdi:variable` | Icon of the Variable                                                                                                                           |
-| `Initial Value`         | `No`     | `False`        | Initial `True`/`False` value/state of the variable. If `Restore on Restart` is `False`, the variable will reset to this value on every restart |
-| `Initial Attributes`    | `No`     |                | Initial attributes of the variable. If `Restore on Restart` is `False`, the variable will reset to this value on every restart                 |
-| `Restore on Restart`    | `No`     | `True`         | If `True` will restore previous value on restart. If `False`, will reset to `Initial Value` and `Initial Attributes` on restart                |
-| `Force Update`          | `No`     | `False`        | Variable's `last_updated` time will change with any service calls to update the variable even if the value does not change                     |
-| `Exclude from Recorder` | `No`     | `False`        | Excludes attributes from Recorder while preserving state history. Enable for Variables with large attributes to prevent Recorder Errors. |
+| `Initial state` | `No` | `Unknown` | Choose **On**, **Off** or **Unknown**. |
+| `Initial attributes` | `No` | | Starting custom attributes as key-value pairs. |
+| `Restore last state on restart` | `No` | `True` | Restore the last state and attributes. Turn this off to use the initial settings on every restart. |
+| `Record unchanged values` | `No` | `False` | Fire an update even if the state and attributes stay the same. |
+| `Exclude attributes from history` | `No` | `False` | Keep state history while excluding large attributes from Recorder. |
 
 </details>
 
@@ -82,24 +88,23 @@ Requires Home Assistant 2026.6 or later.
 | `Variable ID`           | `Yes`    |                | The desired id of the new device tracker (ex. `test_variable` would create an entity_id of `device_tracker.test_variable`)                                                                                                         |
 | `Name`                  | `No`     |                | Friendly name of the variable device tracker                                                                                                                                                                                       |
 | `Icon`                  | `No`     | `mdi:variable` | Icon of the Variable                                                                                                                                                                                                               |
-| `Initial Latitude`      | `Yes`    |                | Latitude. Home Assistant matches these coordinates against your zones to set state unless `in_zones` is set.                                                    |
-| `Initial Longitude`     | `Yes`    |                | Longitude. Used with latitude for zone matching.                                                                                                                |
-| `Initial Location Name` | `No`     |                | Extra attribute only; does **not** set entity state.                                                                                                            |
-| `Initial GPS Accuracy`  | `No`     |                | Accuracy in meters                                                                                                                                                                                                                 |
-| `Initial Battery Level` | `No`     |                | Battery level from 0-100%                                                                                                                                                                                                          |
-| `Initial Attributes`    | `No`     |                | Initial attributes of the variable                                                                                                                                                                                                 |
-| `Restore on Restart`    | `No`     | `True`         | If `True` will restore previous value on restart. If `False`, will reset to `Initial Latitude`, `Initial Longitude`, `Initial Location Name`, `Initial GPS Accuracy`, `Initial Battery Level`, and `Initial Attributes` on restart |
-| `Force Update`          | `No`     | `False`        | Variable's `last_updated` time will change with any service calls to update the variable even if the value does not change                                                                                                         |
-| `Exclude from Recorder` | `No`     | `False`        | Excludes attributes from Recorder while preserving state history. Enable for Variables with large attributes to prevent Recorder Errors.                                                                                          |
+| `Latitude` | `Yes` | | Latitude in degrees, from −90 to 90. |
+| `Longitude` | `Yes` | | Longitude in degrees, from −180 to 180. |
+| `Location label` | `No` | | Optional text for display. |
+| `GPS accuracy` | `No` | | Accuracy in meters. |
+| `Battery level` | `No` | | Battery level from 0 to 100%. |
+| `Initial attributes` | `No` | | Starting custom attributes as key-value pairs. |
+| `Restore last state on restart` | `No` | `True` | Restore the last state and attributes. Turn this off to use the initial settings on every restart. |
+| `Record unchanged values` | `No` | `False` | Fire an update even if the state and attributes stay the same. |
+| `Exclude attributes from history` | `No` | `False` | Keep state history while excluding large attributes from Recorder. |
 
 **How device tracker state is set**
 
-Home Assistant does not let a device tracker use a free-form `location_name` as its state. State is computed as:
+Home Assistant normally matches the coordinates to a zone. The state is `home`, `not_home` or the zone name. Create a zone for a custom place name. The optional `location_name` attribute is for display only.
 
-1. **`in_zones`**: a list of zone entity IDs such as `zone.home` or `zone.work`. The first active zone becomes the state (`home` when that zone is the home zone).
-2. **Latitude / longitude**: if `in_zones` is not set, Home Assistant matches coordinates against your zones (`home`, `not_home`, or a zone name). If both `in_zones` and coordinates are set, **`in_zones` takes priority**.
+Choose **Manual zones** to override GPS with a list of zone IDs such as `zone.home` or `zone.work`. The first active zone determines the state. Select **Clear manual zones and use GPS** or call `variable.update_device_tracker` with `delete_in_zones: true` to resume automatic matching.
 
-`location_name` is kept as an extra attribute for compatibility and does **not** change state. Custom place names that are not Home Assistant zones cannot be the entity state; create a zone for that place, or provide coordinates inside an existing zone.
+The tracker saves manual zones separately from GPS matches. On the first restore of an older state, it keeps configured zones and selections that differ from the saved coordinates. If the stored zones match those coordinates, automatic GPS tracking resumes. An old manual selection that matched GPS exactly is indistinguishable from an automatic match. Select that zone again if you want to keep it pinned.
 
 </details>
 
@@ -160,7 +165,31 @@ variable:
 
 ## Services
 
-There are instructions and selectors when the service is called from the Developer Tools or within a Script or Automation.
+Select an action in **Developer tools → Actions**, a script or an automation.
+
+### Updating custom attributes
+
+The three update actions and `variable.toggle_binary_sensor` support the same attribute controls.
+
+- `attributes` merges keys into the current mapping. Use a bracket path such as `history[0].value` to change a list item. A dotted key without brackets stays literal.
+- `replace_attributes: true` starts with an empty mapping. Omit `attributes` to clear all custom attributes.
+- `remove_attributes` accepts a single key or a list of exact top-level names. Removal runs last, ignores missing keys and leaves entity settings such as the icon and GPS position alone.
+
+If a bracket path is invalid, the action logs the error and keeps the previous attributes, even in replacement mode. An independent value or position change still applies.
+
+For example, this action keeps the rest of the history and removes two temporary keys.
+
+```yaml
+action: variable.update_sensor
+target:
+  entity_id: sensor.last_motion
+data:
+  attributes:
+    "history[0].value": kitchen
+  remove_attributes:
+    - last_error
+    - temporary
+```
 
 ### `variable.update_sensor`
 
@@ -172,17 +201,19 @@ Used to update the value or attributes of a Sensor Variable
 | `New Value`          | `value`                                 | `No`     |         | Value/state to change the variable to. One matching pair of wrapping quotes is stripped, so quoted templates still store a numeric state usable in `numeric_state` conditions |
 | `New Attributes`     | `attributes`                            | `No`     |         | What to update the attributes to                                                      |
 | `Replace Attributes` | `replace_attributes`                    | `No`     | `False` | Replace or merge current attributes (`False` = merge)                                 |
+| `Attributes to remove` | `remove_attributes` | `No` | | Exact names of custom attributes to remove after the update. |
 
 ### `variable.update_binary_sensor`
 
-Used to update the value or attributes of a Binary Sensor Variable
+Set a binary sensor's value or custom attributes. Use `true`, `false` or `"none"` in the action. Existing actions with `"None"` still work. In templates and state triggers, check the resulting Home Assistant state with `"on"`, `"off"` or `"unknown"`. For example, `{{ is_state('binary_sensor.test_variable', 'on') }}` checks whether the sensor is on.
 
 | Name                 | Key                                     | Required | Default | Description                                                                                         |
 |----------------------|-----------------------------------------|----------|---------|-----------------------------------------------------------------------------------------------------|
 | `Targets`            | `target:`<br />&nbsp;&nbsp;`entity_id:` | `Yes`    |         | The entity_ids of one or more binary sensor variables to update (ex. `binary_sensor.test_variable`) |
-| `New Value`          | `value`                                 | `No`     |         | Value/state to change the variable to                                                               |
+| `New value` | `value` | `No` | | Use `true` or `false` in YAML, or `"none"` for Unknown. The strings `"true"`, `"false"` and `"None"` also work. |
 | `New Attributes`     | `attributes`                            | `No`     |         | What to update the attributes to                                                                    |
 | `Replace Attributes` | `replace_attributes`                    | `No`     | `False` | Replace or merge current attributes (`False` = merge)                                               |
+| `Attributes to remove` | `remove_attributes` | `No` | | Exact names of custom attributes to remove after the update. |
 
 ### `variable.update_device_tracker`
 
@@ -201,16 +232,18 @@ Used to update the value or attributes of a Device Tracker Variable
 | `Battery Level`        | `battery_level`                         | `No`     |         | Battery level from 0-100%                                                                             |
 | `New Attributes`       | `attributes`                            | `No`     |         | What to update the attributes to                                                                      |
 | `Replace Attributes`   | `replace_attributes`                    | `No`     | `False` | Replace or merge current attributes (`False` = merge)                                                  |
+| `Attributes to remove` | `remove_attributes` | `No` | | Exact names of custom attributes to remove after the update. |
 
 ### `variable.toggle_binary_sensor`
 
-Used to toggle the state or update attributes of a Binary Sensor Variable. If the binary_sensor state is None, the toggle service will not change the state.
+Toggle a binary sensor and optionally update its custom attributes. An unknown state stays unknown.
 
 | Name                 | Key                                     | Required | Default | Description                                                                                         |
 |----------------------|-----------------------------------------|----------|---------|-----------------------------------------------------------------------------------------------------|
 | `Targets`            | `target:`<br />&nbsp;&nbsp;`entity_id:` | `Yes`    |         | The entity_ids of one or more binary sensor variables to toggle (ex. `binary_sensor.test_variable`) |
 | `New Attributes`     | `attributes`                            | `No`     |         | What to update the attributes to                                                                    |
 | `Replace Attributes` | `replace_attributes`                    | `No`     | `False` | Replace or merge current attributes (`False` = merge)                                               |
+| `Attributes to remove` | `remove_attributes` | `No` | | Exact names of custom attributes to remove after the update. |
 
 ### `variable.increment_sensor`
 

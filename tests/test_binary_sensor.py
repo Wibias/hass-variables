@@ -217,15 +217,18 @@ async def test_binary_sensor_toggle_service(
 @pytest.mark.parametrize(
     ("value", "expected_state"),
     [
+        pytest.param(True, STATE_ON, id="yaml-true"),
+        pytest.param(False, STATE_OFF, id="yaml-false"),
         pytest.param("true", STATE_ON, id="true"),
         pytest.param("false", STATE_OFF, id="false"),
-        pytest.param("None", STATE_UNKNOWN, id="none"),
+        pytest.param("None", STATE_UNKNOWN, id="legacy-none"),
+        pytest.param("none", STATE_UNKNOWN, id="selector-none"),
     ],
 )
 async def test_update_binary_sensor_service_value_and_attribute_merge(
     hass: HomeAssistant,
     config_entry_factory: ConfigEntryFactory,
-    value: str,
+    value: str | bool,
     expected_state: str,
 ) -> None:
     """Apply allowed update_binary_sensor values while merging attributes.
@@ -233,7 +236,7 @@ async def test_update_binary_sensor_service_value_and_attribute_merge(
     Args:
         hass (HomeAssistant): Home Assistant test instance.
         config_entry_factory (ConfigEntryFactory): Factory for test configuration entries.
-        value (str): Service payload value allowed by the entity-service schema.
+        value (str | bool): Service payload value allowed by the entity-service schema.
         expected_state (str): Expected public binary state after the update.
     """
     entry = config_entry_factory(

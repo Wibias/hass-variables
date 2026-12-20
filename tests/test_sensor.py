@@ -10,6 +10,7 @@ from homeassistant.const import (
     CONF_DEVICE,
     CONF_DEVICE_CLASS,
     CONF_DEVICE_ID,
+    CONF_ICON,
     CONF_NAME,
     CONF_UNIT_OF_MEASUREMENT,
     Platform,
@@ -283,6 +284,44 @@ async def test_device_linked_sensor_name_is_not_prefixed_again_after_reload(
     assert reloaded.attributes[ATTR_FRIENDLY_NAME] == friendly_name
 
 
+@pytest.mark.parametrize(
+    ("action", "expected"),
+    [
+        (SERVICE_INCREMENT_SENSOR, "9007199254740994"),
+        (SERVICE_DECREMENT_SENSOR, "9007199254740992"),
+    ],
+)
+async def test_numeric_actions_preserve_large_integer_strings(
+    hass: HomeAssistant,
+    config_entry_factory: ConfigEntryFactory,
+    action: str,
+    expected: str,
+) -> None:
+    """Adjust a YAML-style integer string without a lossy float conversion.
+
+    Args:
+        hass (HomeAssistant): Home Assistant instance hosting the counter.
+        config_entry_factory (ConfigEntryFactory): Factory for the counter entry.
+        action (str): Numeric action to apply.
+        expected (str): Exact expected integer after applying the action.
+    """
+    entry = config_entry_factory(
+        {
+            CONF_ENTITY_PLATFORM: Platform.SENSOR,
+            CONF_VARIABLE_ID: "precise_counter",
+            CONF_VALUE: "9007199254740993",
+            CONF_RESTORE: False,
+        }
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    entity_id = "sensor.precise_counter"
+    await hass.services.async_call(DOMAIN, action, {"entity_id": [entity_id]}, blocking=True)
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == expected
+
+
 async def test_sensor_increment_and_decrement_services(
     hass: HomeAssistant,
     config_entry_factory: ConfigEntryFactory,
@@ -491,6 +530,7 @@ async def test_update_sensor_rejects_incompatible_typed_value(
             CONF_VARIABLE_ID: "date_guard",
             CONF_VALUE: "2026-08-10",
             CONF_VALUE_TYPE: "date",
+            CONF_ICON: "mdi:calendar",
             CONF_YAML_VARIABLE: False,
             CONF_RESTORE: False,
             CONF_FORCE_UPDATE: False,
@@ -506,6 +546,7 @@ async def test_update_sensor_rejects_incompatible_typed_value(
             {
                 "entity_id": [entity_id],
                 CONF_VALUE: "not-a-date",
+                ATTR_ATTRIBUTES: {CONF_ICON: "mdi:cancel"},
             },
             blocking=True,
         )
@@ -513,6 +554,17 @@ async def test_update_sensor_rejects_incompatible_typed_value(
     state = hass.states.get(entity_id)
     assert state is not None
     assert state.state == "2026-08-10"
+
+    # A rejected payload must not leak a staged icon into the next state write.
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_UPDATE_SENSOR,
+        {"entity_id": [entity_id], CONF_VALUE: "2026-08-11"},
+        blocking=True,
+    )
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.attributes[CONF_ICON] == "mdi:calendar"
 
 
 @pytest.mark.parametrize(
