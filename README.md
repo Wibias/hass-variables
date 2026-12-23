@@ -1,7 +1,7 @@
 # Variables+History
 ### aka. `variable`
 
-  <img alt="Variable Logo" src="https://github.com/wibias/hass-variables/raw/master/custom_components/variable/brand/icon@2x.png">
+  <img alt="Variable Logo" src="https://github.com/wibias/hass-variables/raw/main/custom_components/variable/brand/icon.png">
 
 [![Integration Usage][integration-usage-shield]][releases]
 
